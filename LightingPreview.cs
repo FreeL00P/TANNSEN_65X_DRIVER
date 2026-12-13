@@ -128,57 +128,58 @@ internal sealed class KeyboardPreview : Control
                 bool shaft = trail >= -.5 && trail <= 4.6 && Math.Abs(row - arrowRow) < .42;
                 bool head = trail >= -.55 && trail <= 1.5 && Math.Abs(row - arrowRow) < .32 + Math.Max(0, trail) * .65;
                 if ((shaft || head) && loop < 2.3) { amount = head ? 1 : .84; return Color.FromArgb(255, 211, 103); }
-                amount = inHeart ? .65 + .25 * Math.Cos(t * 4) : .12;
-                return inHeart ? CreativeAccent ?? Color.FromArgb(255, 57, 108) : Color.White;
+                amount = inHeart ? .65 + .25 * Math.Cos(t * 4) : 0;
+                return CreativeAccent ?? Color.FromArgb(255, 57, 108);
             case Music:
                 double pulse = AudioLevel * Limit(1.2 - distance * .17 + AudioLevel * .6);
-                amount = .12 + .88 * pulse;
-                return Mix(Color.White, Mix(CreativeAccent ?? Color.FromArgb(38, 237, 226), Color.FromArgb(239, 93, 255), AudioLevel), Limit(pulse * 2));
+                amount = pulse;
+                return Mix(CreativeAccent ?? Color.FromArgb(38, 237, 226), Color.FromArgb(239, 93, 255), AudioLevel);
             case Aurora:
-                amount = .13 + .87 * wave * wave;
+                amount = Limit((wave - .22) / .78);
+                amount *= amount;
                 return Mix(CreativeAccent ?? Color.FromArgb(40, 198, 220), Color.FromArgb(171, 105, 255), .5 + .5 * Math.Cos(row - t + x * .25));
             case Orbit:
                 double angle = Math.Atan2(row - 2, (x - 8) / 3.4);
                 double ring = Limit(1 - Math.Abs(Math.Sqrt(Math.Pow((x - 8) / 3.4, 2) + Math.Pow(row - 2, 2)) - 1.85));
                 double satellite = Math.Pow(.5 + .5 * Math.Cos(angle - t * 2.1), 5);
-                amount = .08 + ring * (.17 + .72 * satellite);
+                amount = ring * (.18 + .82 * satellite);
                 return Mix(CreativeAccent ?? Color.FromArgb(71, 101, 255), Color.FromArgb(229, 246, 255), satellite);
             case SpaceLaunch:
                 double launch = t % 3.2;
                 double height = launch * 3.2;
                 double plume = Limit(1 - Math.Abs(x - 6.9) / (1.65 + row * .52));
                 double climb = Limit(1 - Math.Abs((4 - row) - height) * .65);
-                amount = key.LightIndex == 98 ? .18 + .82 * Limit(1 - launch / 1.5) : .06 + .94 * plume * climb;
+                amount = key.LightIndex == 98 ? Limit(1 - launch / 1.5) : plume * climb;
                 return Mix(CreativeAccent ?? Color.OrangeRed, Color.White, climb * .78);
             case ArrowCascade:
                 int arrow = (int)(t * 1.8) % 4;
                 int arrowId = ArrowIndices[arrow];
                 double sweep = (t * 7.2) % 17;
-                amount = key.LightIndex == arrowId ? 1 : .08 + .74 * Limit(1 - Math.Abs((arrow == 0 ? 16 - x : x) - sweep) * .27);
+                amount = key.LightIndex == arrowId ? 1 : .82 * Limit(1 - Math.Abs((arrow == 0 ? 16 - x : x) - sweep) * .27);
                 return CreativeAccent ?? Color.FromArgb(59, 246, 188);
             case Meteor:
                 double fall = (t * 3.4 + Math.Floor(x / 2) * 2.17) % 9;
                 double tailLength = fall - row;
-                amount = .04 + .92 * (tailLength < -.45 ? 0 : Limit(1 - Math.Abs(tailLength) * .28));
+                amount = tailLength < -.45 ? 0 : Limit(1 - Math.Abs(tailLength) * .28);
                 return Mix(CreativeAccent ?? Color.FromArgb(104, 129, 255), Color.White, Limit(1 - Math.Abs(tailLength)));
             case Rain:
                 double rainTime = t % 4.2;
                 double dropX = 3.2 + 9.5 * (.5 + .5 * Math.Cos(Math.Floor(t / 4.2) * 2.4));
                 double ripple = Math.Sqrt(Math.Pow((x - dropX) / 2.4, 2) + Math.Pow(row - 2, 2));
-                amount = .08 + .88 * Limit(1 - Math.Abs(ripple - rainTime * 1.65) * 1.3) * Limit(1 - rainTime / 4.8);
+                amount = Limit(1 - Math.Abs(ripple - rainTime * 1.65) * 1.3) * Limit(1 - rainTime / 4.8);
                 return CreativeAccent ?? Color.FromArgb(62, 184, 255);
             case Fireflies:
                 double flicker = Math.Pow(.5 + .5 * Math.Cos(t * (1.7 + key.LightIndex % 5 * .29) + key.LightIndex * 2.399), 7);
-                amount = .055 + .9 * flicker;
+                amount = Limit((flicker - .11) / .89);
                 return Mix(CreativeAccent ?? Color.FromArgb(155, 244, 82), Color.FromArgb(255, 222, 81), flicker);
             case MusicWings:
                 double aerial = Math.Abs(x - 8) / 8 + Math.Abs(2 - row) * .11;
-                amount = .1 + .9 * Limit((AudioLevel * 1.46 - aerial) * 4.5);
+                amount = Limit((AudioLevel * 1.46 - aerial) * 4.5);
                 return Mix(CreativeAccent ?? Color.FromArgb(230, 88, 249), Color.FromArgb(65, 225, 250), Limit(aerial));
             case MusicRise:
                 double contour = .64 + .36 * Math.Cos((x - 8) * .52);
                 double lift = AudioLevel * (3.5 + 2.0 * contour);
-                amount = .1 + .9 * Limit(lift - (4 - row));
+                amount = Limit(lift - (4 - row));
                 return Mix(CreativeAccent ?? Color.FromArgb(62, 234, 135), Color.FromArgb(255, 130, 75), (4 - row) / 4.0);
             case Chess:
                 bool square = ((row + (int)x + (int)(t / 1.45)) & 1) == 0;
@@ -187,12 +188,12 @@ internal sealed class KeyboardPreview : Control
             case Tide:
                 double shore = 8 + 8 * Math.Sin(t * .85);
                 double surf = Limit(1 - Math.Abs(x - shore - row * .48) * .38);
-                amount = x > shore ? .10 + .82 * surf : .29 + .7 * surf;
+                amount = x > shore ? surf : .29 + .71 * surf;
                 return Mix(CreativeAccent ?? Color.FromArgb(20, 194, 171), Color.White, Math.Pow(surf, 3));
             case Scanner:
                 double beam = Math.Abs((t * 5.6 % 32) - 16);
                 double scan = Limit(1 - Math.Abs(x - beam) * .36);
-                amount = .055 + .94 * scan;
+                amount = scan;
                 return Mix(CreativeAccent ?? Color.FromArgb(255, 62, 120), Color.White, .45 * scan * scan);
             case Hourglass:
                 double pour = t % 5.8 / 5.8;
@@ -200,24 +201,24 @@ internal sealed class KeyboardPreview : Control
                 bool inGlass = Math.Abs(x - 8) <= .6 + fromNeck * 1.74;
                 double flow = row == 2 ? .5 + .35 * Math.Cos(t * 9) : row < 2
                     ? Limit(1 - pour * 2 + .25 * row) : Limit(pour * 2 - (4 - row) * .55);
-                amount = inGlass ? .16 + .84 * flow : .04;
+                amount = inGlass ? flow : 0;
                 return CreativeAccent ?? Color.FromArgb(255, 202, 92);
             case Comet:
                 double nose = (t * 5.8 % 22) - 3;
                 double cyanTail = Limit(1 - Math.Abs(x - nose) * .30 - Math.Abs(row - 1) * .42);
                 double peachTail = Limit(1 - Math.Abs(x - (16 - nose)) * .30 - Math.Abs(row - 3) * .42);
-                amount = .05 + .94 * Math.Max(cyanTail, peachTail);
+                amount = Math.Max(cyanTail, peachTail);
                 return cyanTail >= peachTail ? CreativeAccent ?? Color.FromArgb(83, 233, 255) : Color.FromArgb(255, 148, 102);
             case GameKeys:
                 bool movement = key.LightIndex == 39 || key.LightIndex == 59 || key.LightIndex == 60 || key.LightIndex == 61;
                 bool direction = key.LightIndex == 90 || key.LightIndex >= 104;
-                amount = movement || direction ? .66 + .34 * wave : key.LightIndex == 98 ? .51 + .34 * wave : .12;
+                amount = movement || direction ? .66 + .34 * wave : key.LightIndex == 98 ? .51 + .34 * wave : 0;
                 return movement ? CreativeAccent ?? Color.FromArgb(78, 251, 137) : direction ? Color.FromArgb(105, 146, 255) : Color.White;
             case PageBeacon:
                 bool fromTop = (int)(t / 2.9) % 2 == 0;
                 int marker = fromTop ? 32 : 53;
                 double line = Limit(1 - Math.Abs((15.8 - x) - (t % 2.9) * 6.0) * .46 - Math.Abs(row - (fromTop ? 1 : 2)) * .48);
-                amount = key.LightIndex == marker ? .65 + .35 * wave : .07 + .88 * line;
+                amount = key.LightIndex == marker ? .65 + .35 * wave : line;
                 return CreativeAccent ?? (fromTop ? Color.FromArgb(126, 170, 255) : Color.FromArgb(255, 132, 188));
             case 0: amount = .25 + .75 * wave; break;
             case 1: amount = .16 + .8 * wave * wave; break;
@@ -377,20 +378,20 @@ internal sealed class LivePreviewOutput
                 {
                     await device.StartLive();
                     byte[] previous = null;
+                    int previousEffect = Int32.MinValue;
                     while (!stopRequested)
                     {
                         byte[] frame = preview.MakeFrame();
-                        if (previous == null || !frame.SequenceEqual(previous))
+                        int renderedEffect = preview.Effect;
+                        if (previous == null || renderedEffect != previousEffect || !frame.SequenceEqual(previous))
                         {
-#if DIAGNOSTICS
-                            int renderedEffect = preview.Effect;
-#endif
                             await device.WriteLiveFrame(frame);
 #if DIAGNOSTICS
                             LastSentEffect = renderedEffect;
                             LastSentFrame = frame;
 #endif
                             previous = frame;
+                            previousEffect = renderedEffect;
                         }
                         await Task.Delay(40);
                     }

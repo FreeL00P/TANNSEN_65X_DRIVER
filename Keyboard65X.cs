@@ -459,7 +459,7 @@ internal sealed class LightingWindow : Form
         status.Dock = DockStyle.Fill;
         status.Text = "正在查找键盘…";
         layout.Controls.Add(status, 0, 9);
-        layout.Controls.Add(new Label { Text = "多帧动画由电脑播放。应用静态帧后，退出软件也会保留。", AutoSize = true }, 0, 10);
+        layout.Controls.Add(new Label { Text = "保存当前画面会把这一刻的配色写入键盘。动画需要软件播放。", AutoSize = true }, 0, 10);
         UpdateControls();
         Shown += async delegate
         {
@@ -593,7 +593,7 @@ internal sealed class LightingWindow : Form
     {
         bool editable = ready && !busy;
         modes.Enabled = brightness.Enabled = off.Enabled = editable;
-        apply.Text = SoftwareSelected ? "应用静态帧" : "应用到键盘";
+        apply.Text = SoftwareSelected ? "保存当前画面" : "应用到键盘";
         apply.Enabled = editable;
         int mode = modes.SelectedIndex;
         speed.Enabled = editable && mode >= 0 && mode != 4 && mode != 6 && mode != 8 && mode != BoardStaticIndex &&
@@ -666,7 +666,7 @@ internal sealed class LightingWindow : Form
             colorChanged = speedChanged = false;
             ready = true;
             status.Text = cacheError != null ? "已应用到键盘，电脑上的配色副本保存失败。"
-                : hasFrame ? "当前帧已写入板载，退出后继续显示。"
+                : hasFrame ? "当前画面已写入键盘，退出软件后将继续显示这一张配色。"
                 : write ? "键盘已确认灯光设置。"
                 : currentMode == 13 && library.BoardFrame == null ? "已读取板载自定义模式，当前配色无法从键盘读回。"
                 : modes.SelectedIndex < 0 ? "已连接。当前灯效未收录，可保留或选择新灯效。" : "已连接并读取当前灯光设置。";
@@ -772,6 +772,16 @@ internal sealed class LightingWindow : Form
                     {
                         for (int retry = 0; !window.ready && retry < 80; retry++) await Task.Delay(50);
                         if (!window.ready) throw new InvalidOperationException(window.status.Text);
+                        using (var pattern = new KeyboardPreview())
+                        {
+                            foreach (int music in new[] { KeyboardPreview.Music, KeyboardPreview.MusicWings, KeyboardPreview.MusicRise })
+                            {
+                                pattern.Effect = music;
+                                var silent = pattern.MakeFrame();
+                                if (silent.Where((value, index) => index % 4 != 3).Any(value => value != 0))
+                                    throw new InvalidOperationException("Music effect sends background light when silent.");
+                            }
+                        }
                         window.modes.SelectedIndex = 2;
                         ((Button)window.palette.Controls[0]).PerformClick();
                         window.brightness.Value = 77;
@@ -792,7 +802,7 @@ internal sealed class LightingWindow : Form
                         {
                             int effect = KeyboardPreview.Heart + index;
                             window.modes.SelectedIndex = effect;
-                            if (!window.apply.Enabled || window.apply.Text != "应用静态帧" ||
+                            if (!window.apply.Enabled || window.apply.Text != "保存当前画面" ||
                                 window.read.Text != "停止播放" || window.preview.Effect != effect)
                                 throw new InvalidOperationException("Creative effect was not selected from the main window.");
                             for (int retry = 0; window.output.LastSentEffect != effect && retry < 60; retry++) await Task.Delay(30);

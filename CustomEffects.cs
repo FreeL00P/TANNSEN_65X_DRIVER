@@ -302,12 +302,19 @@ internal sealed class CustomEffectEditor : Form
         SetBrush(Color.Red);
         PaintKey(98);
         await WaitForLed(98, Color.Red);
+        var sent = output.LastSentFrame;
+        for (int led = 0; led < sent.Length / 4; led++)
+        {
+            if (led != 98 && (sent[led * 4] != 0 || sent[led * 4 + 1] != 0 || sent[led * 4 + 2] != 0))
+                throw new InvalidOperationException("A second key was lit in the single-key hardware test.");
+        }
         AddFrame(true);
         if (draft.Frames[1].Colors[98 * 4] != 255) throw new InvalidOperationException("Frame duplication lost its color.");
         SetBrush(Color.Blue);
         PaintKey(98);
         duration.Value = 750;
         await WaitForLed(98, Color.Blue);
+        Console.WriteLine("Keyboard acknowledged one illuminated key, with all other RGB entries zero.");
         TogglePlay();
         await WaitForLed(98, Color.Red);
         await WaitForLed(98, Color.Blue);
