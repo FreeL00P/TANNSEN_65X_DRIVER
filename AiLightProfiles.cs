@@ -28,6 +28,9 @@ public sealed class AiStateStyle
 public sealed class AiLightProfile
 {
     public AiStateStyle[] States;
+    public bool AutoFollowClients = true;
+    public bool DetectTyping = true;
+    public bool DetectCodexTurns = true;
 
     internal static readonly string[] PatternNames = { "常亮", "往返扫描", "呼吸", "流动波纹", "变色扫描" };
     internal static readonly string[] ZoneNames = { "数字键整排", "字母和符号", "ASDF 整排", "全键盘", "回车和方向键", "空格键", "自选键位" };
@@ -38,7 +41,13 @@ public sealed class AiLightProfile
 
     internal AiLightProfile Copy()
     {
-        return new AiLightProfile { States = States.Select(style => style.Copy()).ToArray() };
+        return new AiLightProfile
+        {
+            States = States.Select(style => style.Copy()).ToArray(),
+            AutoFollowClients = AutoFollowClients,
+            DetectTyping = DetectTyping,
+            DetectCodexTurns = DetectCodexTurns
+        };
     }
 
     private static AiLightProfile CreateDefault()
@@ -83,6 +92,9 @@ public sealed class AiLightProfile
         {
             var data = (AiLightProfile)new XmlSerializer(typeof(AiLightProfile)).Deserialize(input);
             var profiles = Defaults.Copy();
+            profiles.AutoFollowClients = data.AutoFollowClients;
+            profiles.DetectTyping = data.DetectTyping;
+            profiles.DetectCodexTurns = data.DetectCodexTurns;
             var states = data.States ?? new AiStateStyle[0];
             for (int i = 0; i < Math.Min(states.Length, profiles.States.Length); i++)
             {

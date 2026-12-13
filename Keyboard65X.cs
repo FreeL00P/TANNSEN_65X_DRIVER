@@ -427,6 +427,9 @@ internal sealed class LightingWindow : Form
     private AiActivity aiActivity;
     private AiSignalPipe aiPipe;
     private AiTypingMonitor aiTyping;
+    private readonly System.Windows.Forms.Timer aiClientPoll = new System.Windows.Forms.Timer { Interval = 1250 };
+    private readonly AiClientPresence aiClientPresence = new AiClientPresence();
+    private bool aiClientsPresent, checkingAiClients, manualAi, editingAiSettings, switchingAi;
     private CodexTurnMonitor codexTurns;
     private bool detectCodexTurns = true, pollingCodexTurns;
     private DateTime nextCodexPoll;
@@ -483,6 +486,8 @@ internal sealed class LightingWindow : Form
         string aiProfileError = null;
         try { aiProfile = AiLightProfile.Load(aiProfilePath); }
         catch (Exception error) { aiProfile = AiLightProfile.Defaults.Copy(); aiProfileError = error.Message; }
+        detectAiTyping = aiProfile.DetectTyping;
+        detectCodexTurns = aiProfile.DetectCodexTurns;
         try { library = EffectLibrary.Load(libraryPath); }
         catch (Exception error) { library = new EffectLibrary(); libraryError = error.Message; }
         musicSettingsPath = Path.ChangeExtension(libraryPath, ".music.xml");
@@ -504,6 +509,7 @@ internal sealed class LightingWindow : Form
         audioPoll.Tick += delegate { SampleAudio(false); };
         appAudioPoll.Tick += async delegate { await PollMusicApps(); };
         aiPoll.Tick += async delegate { RefreshAiStatus(); await PollCodexTurns(); };
+        aiClientPoll.Tick += async delegate { await PollAiClients(); };
         aiSettingsButton.Click += async delegate { await ConfigureAi(); };
         musicSettingsButton.Click += async delegate { await ConfigureMusicSwitch(); };
         Font = new Font("Microsoft YaHei UI", 10);
@@ -684,6 +690,8 @@ internal sealed class LightingWindow : Form
             if (libraryError != null) status.Text = "灯效库读取失败：" + libraryError;
             else if (aiProfileError != null) status.Text = "AI 灯效读取失败：" + aiProfileError;
             else if (musicSettingsError != null) status.Text = "音乐自动切换设置读取失败：" + musicSettingsError;
+            UpdateAiClientMonitor();
+            await PollAiClients();
         };
     }
 
@@ -791,24 +799,66 @@ internal sealed class LightingWindow : Form
 
     private async Task ConfigureAi()
     {
+        if (switchingAi) return;
         bool hadOutput = output.IsActive;
-        using (var dialog = new AiStatusDialog(aiMode, detectAiTyping, detectCodexTurns, aiProfile,
-            aiPhase == AiPhase.Idle ? AiPhase.Thinking : aiPhase))
+        editingAiSettings = true;
+        try
         {
-            dialog.HardwarePreview += async (phase, style) => await ShowAiEditorPreview(phase, style, hadOutput);
-            var result = dialog.ShowDialog(this);
-            await ShowAiEditorPreview(AiPhase.Idle, null, hadOutput);
-            if (result != DialogResult.OK) return;
-            try
+            using (var dialog = new AiStatusDialog(manualAi, detectAiTyping, detectCodexTurns, aiProfile,
+                aiPhase == AiPhase.Idle ? AiPhase.Thinking : aiPhase))
             {
-                dialog.Draft.Save(aiProfilePath);
-                aiProfile = dialog.Draft;
-                detectAiTyping = dialog.DetectTyping;
-                detectCodexTurns = dialog.DetectCodexTurns;
-                await SwitchAiMode(dialog.EnabledMode);
+                dialog.HardwarePreview += async (phase, style) => await ShowAiEditorPreview(phase, style, hadOutput);
+                var result = dialog.ShowDialog(this);
+                await ShowAiEditorPreview(AiPhase.Idle, null, hadOutput);
+                if (result != DialogResult.OK) return;
+                try
+                {
+                    dialog.Draft.AutoFollowClients = dialog.AutoFollowClients;
+                    dialog.Draft.DetectTyping = dialog.DetectTyping;
+                    dialog.Draft.DetectCodexTurns = dialog.DetectCodexTurns;
+                    dialog.Draft.Save(aiProfilePath);
+                    aiProfile = dialog.Draft;
+                    detectAiTyping = dialog.DetectTyping;
+                    detectCodexTurns = dialog.DetectCodexTurns;
+                    manualAi = dialog.EnabledMode;
+                    UpdateAiClientMonitor();
+                    await ApplyAiPreference();
+                }
+                catch (Exception error) { MessageBox.Show(this, error.Message, "AI 状态灯"); }
             }
-            catch (Exception error) { MessageBox.Show(this, error.Message, "AI 状态灯"); }
         }
+        finally { editingAiSettings = false; }
+        await PollAiClients();
+    }
+
+    private void UpdateAiClientMonitor()
+    {
+        aiClientPoll.Enabled = aiProfile.AutoFollowClients;
+        if (aiClientPoll.Enabled) return;
+        aiClientPresence.Reset();
+        aiClientsPresent = false;
+    }
+
+    private async Task PollAiClients()
+    {
+        if (!aiClientPoll.Enabled || IsDisposed || busy || closingPreview || editingAiSettings || checkingAiClients || switchingAi) return;
+        checkingAiClients = true;
+        try
+        {
+            var clients = await Task.Run(() => AiClientWatch.Detect());
+            if (IsDisposed || !aiClientPoll.Enabled || busy || closingPreview || editingAiSettings || switchingAi) return;
+            aiClientsPresent = aiClientPresence.Observe(clients, DateTime.UtcNow);
+            if (aiMode != (manualAi || aiClientsPresent)) await ApplyAiPreference();
+        }
+        catch (Exception error) { if (!IsDisposed) status.Text = "AI 自动切换失败：" + error.Message; }
+        finally { checkingAiClients = false; }
+    }
+
+    private async Task ApplyAiPreference()
+    {
+        switchingAi = true;
+        try { await SwitchAiMode(manualAi || aiProfile.AutoFollowClients && aiClientsPresent); }
+        finally { switchingAi = false; }
     }
 
     private async Task ShowAiEditorPreview(AiPhase phase, AiStateStyle style, bool hadOutput)
@@ -1358,6 +1408,7 @@ internal sealed class LightingWindow : Form
         if (disposing)
         {
             StopAiMonitor();
+            aiClientPoll.Dispose();
             StopAudio();
             StopKeyInput();
             aiPoll.Dispose();

@@ -527,8 +527,9 @@ internal sealed partial class AiStatusDialog : Form
 {
     internal const string LightLegend = "在「AI 状态灯」中编辑各状态的动画、颜色和亮区。";
     private readonly Label note = new Label { Dock = DockStyle.Fill, AutoEllipsis = true };
-    private readonly CheckBox enabled, typing, codexTurns;
+    private readonly CheckBox enabled, typing, codexTurns, autoFollow;
     internal bool EnabledMode { get { return enabled.Checked; } }
+    internal bool AutoFollowClients { get { return autoFollow.Checked; } }
     internal bool DetectTyping { get { return typing.Checked; } }
     internal bool DetectCodexTurns { get { return codexTurns.Checked; } }
 
@@ -551,22 +552,24 @@ internal sealed partial class AiStatusDialog : Form
         tabs.TabPages.AddRange(new[] { effects, connections });
         shell.Controls.Add(tabs, 0, 0);
         effects.Controls.Add(BuildEffectsPage(currentPhase));
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(16), ColumnCount = 1, RowCount = 9 };
-        foreach (int h in new[] { 32, 34, 34, 44, 44, 44, 39, 48 }) layout.RowStyles.Add(new RowStyle(SizeType.Absolute, h));
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(16), ColumnCount = 1, RowCount = 10 };
+        foreach (int h in new[] { 32, 34, 34, 34, 44, 44, 44, 39, 48 }) layout.RowStyles.Add(new RowStyle(SizeType.Absolute, h));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         connections.Controls.Add(layout);
-        enabled = new CheckBox { Text = "使用 AI 状态灯", Checked = active, AutoSize = true };
+        enabled = new CheckBox { Text = "手动保持 AI 状态灯开启", Checked = active, AutoSize = true };
+        autoFollow = new CheckBox { Text = "跟随 AI 客户端启动和退出", Checked = profile.AutoFollowClients, AutoSize = true };
         typing = new CheckBox { Text = "检测支持的桌面输入框（只接收变化事件）", Checked = detectTyping, AutoSize = true };
         codexTurns = new CheckBox { Text = "从本地 Codex 会话识别思考与完成", Checked = detectCodexTurns, AutoSize = true };
         layout.Controls.Add(enabled, 0, 0);
-        layout.Controls.Add(typing, 0, 1);
-        layout.Controls.Add(codexTurns, 0, 2);
-        AddClient(layout, "codex", "Codex 桌面版 / CLI", 3);
-        AddClient(layout, "zcode", "ZCode 客户端", 4);
-        AddClient(layout, "gemini", "Gemini CLI", 5);
-        layout.Controls.Add(new Label { Dock = DockStyle.Fill, Text = LightLegend }, 0, 6);
+        layout.Controls.Add(autoFollow, 0, 1);
+        layout.Controls.Add(typing, 0, 2);
+        layout.Controls.Add(codexTurns, 0, 3);
+        AddClient(layout, "codex", "Codex 桌面版 / CLI", 4);
+        AddClient(layout, "zcode", "ZCode 客户端", 5);
+        AddClient(layout, "gemini", "Gemini CLI", 6);
+        layout.Controls.Add(new Label { Dock = DockStyle.Fill, Text = LightLegend }, 0, 7);
         note.Text = "连接后重启客户端。Codex 需在设置 → Hooks 或 /hooks 中信任灯光桥接。";
-        layout.Controls.Add(note, 0, 7);
+        layout.Controls.Add(note, 0, 8);
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft };
         var save = new Button { Text = "应用", AutoSize = true, DialogResult = DialogResult.OK };
         var cancel = new Button { Text = "取消", AutoSize = true, DialogResult = DialogResult.Cancel };
@@ -604,7 +607,7 @@ internal sealed partial class AiStatusDialog : Form
             if (install)
             {
                 AiHookConfig.Install(client);
-                enabled.Checked = true;
+                if (!autoFollow.Checked) enabled.Checked = true;
             }
             else AiHookConfig.Update(client, AiHookConfig.ConfigPath(client), AiHookConfig.BridgePath, false);
             note.Text = AiSignal.DisplayName(client) + (install ? " 已配置，请重启客户端。" : " 的灯光连接已移除，请重启客户端。") +
