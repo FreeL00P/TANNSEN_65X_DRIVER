@@ -12,15 +12,21 @@ internal sealed class KeyboardPreview : Control
 {
     internal const int Heart = 13, Music = 14, Aurora = 15, Orbit = 16, SpaceLaunch = 17,
         ArrowCascade = 18, Meteor = 19, Rain = 20, Fireflies = 21, MusicWings = 22, MusicRise = 23,
-        Chess = 24, Tide = 25, Scanner = 26, Hourglass = 27, Comet = 28, GameKeys = 29, PageBeacon = 30;
+        Chess = 24, Tide = 25, Scanner = 26, Hourglass = 27, Comet = 28, GameKeys = 29, PageBeacon = 30,
+        Pendulum = 31, PaperPlane = 32, Runway = 33, ArrowOrbit = 34, TwinTrains = 35, Brackets = 36,
+        Countdown = 37, Lightning = 38, Sunrise = 39, Diamond = 40, Gem = 41, BorderChase = 42,
+        PageWaterfall = 43, MusicHeart = 44, MusicRunway = 45, MusicStars = 46;
     internal static readonly string[] CreativeNames =
     {
         "一箭穿心", "音乐律动", "极光扫过", "星环公转", "空格起航", "方向键接力",
         "流星雨", "雨滴涟漪", "萤火点点", "音乐双翼", "音乐音量柱", "双色棋盘",
-        "潮汐往返", "雷达扫描", "沙漏循环", "彗星双尾", "WASD 导航", "翻页信标"
+        "潮汐往返", "雷达扫描", "沙漏循环", "彗星双尾", "WASD 导航", "翻页信标",
+        "钟摆", "纸飞机", "空格跑道", "方向键旋涡", "双轨列车", "括号合拢",
+        "数字倒数", "折线闪电", "日出日落", "菱形回声", "宝石追逐", "键盘环游",
+        "翻页瀑布", "音乐心跳", "音乐跑道", "音乐星点"
     };
     internal static bool IsCreative(int id) { return id >= Heart && id < Heart + CreativeNames.Length; }
-    internal static bool UsesAudio(int id) { return id == Music || id == MusicWings || id == MusicRise; }
+    internal static bool UsesAudio(int id) { return id == Music || id == MusicWings || id == MusicRise || id >= MusicHeart && id <= MusicStars; }
     private readonly Stopwatch elapsed = Stopwatch.StartNew();
     private readonly Timer frame = new Timer { Interval = 33 };
     private readonly Key[][] rows;
@@ -108,6 +114,27 @@ internal sealed class KeyboardPreview : Control
 
     private static readonly string[] HeartShape = { "0110110", "1111111", "1111111", "0111110", "0001000" };
     private static readonly int[] ArrowIndices = { 104, 90, 106, 105 };
+    private static readonly int[] Perimeter = { 0,17,18,19,20,21,22,23,24,25,26,27,28,29,32,53,90,106,105,104,103,100,99,98,97,96,95,76,58,37 };
+    private static readonly int[] ClockwiseArrows = { 90,106,105,104 };
+    private static readonly int[] NumberKeysDescending = { 25,24,23,22,21,20,19,18,17,26 };
+    private static readonly int[] Zigzag = { 20,42,63,81,67,86,98 };
+
+    private static double SoftSpot(double distance, double radius)
+    {
+        double strength = Limit(1 - Math.Abs(distance) / radius);
+        return strength * strength * (3 - 2 * strength);
+    }
+
+    private static double Tail(double position, int index, int length, double width)
+    {
+        return index < 0 ? 0 : Limit(1 - (position - index + length) % length / width);
+    }
+
+    private static bool IsHeartKey(double x, int row)
+    {
+        int column = (int)Math.Floor(x - 4.3);
+        return column >= 0 && column < 7 && HeartShape[row][column] == '1';
+    }
 
     private Color Light(Key key, int row, double t, out double amount)
     {
@@ -119,8 +146,7 @@ internal sealed class KeyboardPreview : Control
         switch (Effect)
         {
             case Heart:
-                int column = (int)Math.Floor(x - 4.3);
-                bool inHeart = column >= 0 && column < 7 && HeartShape[row][column] == '1';
+                bool inHeart = IsHeartKey(x, row);
                 double loop = t % 4.1;
                 double tip = 19 * loop / 2.2 - 2.4;
                 double trail = tip - x;
@@ -220,6 +246,107 @@ internal sealed class KeyboardPreview : Control
                 double line = Limit(1 - Math.Abs((15.8 - x) - (t % 2.9) * 6.0) * .46 - Math.Abs(row - (fromTop ? 1 : 2)) * .48);
                 amount = key.LightIndex == marker ? .65 + .35 * wave : line;
                 return CreativeAccent ?? (fromTop ? Color.FromArgb(126, 170, 255) : Color.FromArgb(255, 132, 188));
+            case Pendulum:
+                double swing = Math.Sin(t * 1.45);
+                double pivotLine = 8 + swing * row * 1.82;
+                double cord = SoftSpot(x - pivotLine, .82 + row * .12);
+                amount = cord * (.22 + row * .17);
+                return Mix(CreativeAccent ?? Color.FromArgb(82, 151, 255), Color.FromArgb(255, 220, 119), row / 4.0);
+            case PaperPlane:
+                double flight = t % 4.3;
+                double planeNose = flight * 5.35 - 3.2;
+                double planeBack = planeNose - x;
+                double planeY = 3 - .58 * flight;
+                double wing = planeBack >= -.65 && planeBack < 4.4
+                    ? SoftSpot(row - planeY, .58 + .25 * Math.Max(0, planeBack)) * Limit(1.04 - planeBack * .145) : 0;
+                double contrail = planeBack >= 4.1 && planeBack < 7.8 ? .28 * SoftSpot(row - planeY - .44, .68) * Limit((7.8 - planeBack) / 3.7) : 0;
+                amount = Math.Max(wing, contrail);
+                return wing > contrail ? CreativeAccent ?? Color.FromArgb(220, 242, 255) : Color.FromArgb(67, 123, 255);
+            case Runway:
+                double takeoff = t % 3.6;
+                double laneX = 6.9 + Math.Max(0, takeoff - 1.1) * 3.8;
+                double lanes = Math.Max(SoftSpot(x - laneX - 1.65, .83), SoftSpot(x - laneX + 1.65, .83));
+                amount = key.LightIndex == 98 ? Limit(1 - takeoff / 1.55)
+                    : lanes * SoftSpot(4 - row - takeoff * 1.65, 1.1) * Limit(1.8 - takeoff * .38);
+                return key.LightIndex == 98 ? Color.FromArgb(255, 206, 104) : CreativeAccent ?? Color.FromArgb(76, 237, 204);
+            case ArrowOrbit:
+                double arrowPhase = t * 2.1 % ClockwiseArrows.Length;
+                int arrowIndex = Array.IndexOf(ClockwiseArrows, key.LightIndex);
+                double orbitGlow = Tail(arrowPhase, arrowIndex, ClockwiseArrows.Length, 2.05);
+                double turn = t * 1.8;
+                double rotor = SoftSpot(x - (13.4 + 1.95 * Math.Cos(turn)), 1.3) *
+                    SoftSpot(row - (3.0 + 1.1 * Math.Sin(turn)), 1.02);
+                amount = Math.Max(orbitGlow, .68 * rotor);
+                return Mix(CreativeAccent ?? Color.FromArgb(49, 224, 244), Color.FromArgb(173, 118, 255), orbitGlow);
+            case TwinTrains:
+                double train = t * 5.1 % 23;
+                double railDistance = train - (row == 1 ? x + 2 : 18 - x);
+                amount = (row == 1 || row == 3) && railDistance >= -.62 ? Limit(1 - railDistance / 4.8) : 0;
+                return row == 1 ? CreativeAccent ?? Color.FromArgb(82, 227, 158) : Color.FromArgb(255, 126, 84);
+            case Brackets:
+                double gap = 2 + 5.6 * (.5 + .5 * Math.Cos(t * 1.8));
+                double edge = Math.Abs(x - 8);
+                double vertical = SoftSpot(edge - gap, 1.03);
+                double hook = row == 1 || row == 3 ? SoftSpot(edge - gap + .82, 1.02) : 0;
+                amount = row >= 1 && row <= 3 ? Math.Max(vertical, hook) : 0;
+                return x < 8 ? CreativeAccent ?? Color.FromArgb(91, 165, 255) : Color.FromArgb(239, 111, 225);
+            case Countdown:
+                double count = t * 1.75 % 11;
+                int digit = Array.IndexOf(NumberKeysDescending, key.LightIndex);
+                double delay = count - digit;
+                amount = digit >= 0 && delay >= -.16 ? Limit(1 - Math.Max(0, delay) / 1.65)
+                    : key.LightIndex == 98 ? SoftSpot(count - 10.3, .8) : 0;
+                return Mix(CreativeAccent ?? Color.FromArgb(81, 231, 152), Color.FromArgb(255, 123, 69), count / 10);
+            case Lightning:
+                double zig = t % 3.4 * 3.0;
+                int step = Array.IndexOf(Zigzag, key.LightIndex);
+                double shock = SoftSpot(zig - 6.0, 1.65) * SoftSpot(x - 6.9, 2.8);
+                amount = step >= 0 ? SoftSpot(step - zig, 2.1) : row == 4 ? shock * .75 : 0;
+                return Mix(CreativeAccent ?? Color.FromArgb(125, 140, 255), Color.FromArgb(240, 238, 255), amount * .9);
+            case Sunrise:
+                double solarY = 4.25 - 3.8 * (.5 - .5 * Math.Cos(t * 1.15));
+                double sun = Math.Sqrt(Math.Pow((x - 8) / 2.15, 2) + Math.Pow(row - solarY, 2));
+                amount = Limit(1 - sun / 1.65);
+                return Mix(CreativeAccent ?? Color.FromArgb(245, 83, 70), Color.FromArgb(255, 232, 123), amount);
+            case Diamond:
+                double diamond = Math.Abs(x - 8) / 2.15 + Math.Abs(row - 2);
+                double radius = t * 2.35 % 8;
+                double front = SoftSpot(diamond - radius, 1.18);
+                double echo = .51 * SoftSpot(diamond - radius + 2.1, .84);
+                amount = Math.Max(front, echo);
+                return front > echo ? CreativeAccent ?? Color.FromArgb(69, 228, 231) : Color.FromArgb(140, 123, 255);
+            case Gem:
+                double chase = t * 3.0;
+                double firstGem = SoftSpot(x - (8 + 5.5 * Math.Cos(chase)), 1.55) *
+                    SoftSpot(row - (2 + 1.5 * Math.Sin(chase)), 1.35);
+                double secondGem = SoftSpot(x - (8 - 5.5 * Math.Cos(chase)), 1.55) *
+                    SoftSpot(row - (2 - 1.5 * Math.Sin(chase)), 1.35);
+                amount = Math.Max(firstGem, secondGem);
+                return firstGem >= secondGem ? CreativeAccent ?? Color.FromArgb(103, 250, 171) : Color.FromArgb(236, 126, 255);
+            case BorderChase:
+                double around = t * 8 % Perimeter.Length;
+                int borderKey = Array.IndexOf(Perimeter, key.LightIndex);
+                amount = Tail(around, borderKey, Perimeter.Length, 6.0);
+                return Mix(CreativeAccent ?? Color.FromArgb(255, 133, 99), Color.FromArgb(255, 235, 163), amount);
+            case PageWaterfall:
+                double pageFlow = t % 4.6;
+                double pageLine = 15.7 - 4.7 * pageFlow;
+                double falling = SoftSpot(row - (pageFlow * 1.2 + .65), 1.25) * SoftSpot(x - pageLine, 3.05);
+                amount = key.LightIndex == 32 ? SoftSpot(pageFlow, 1.3)
+                    : key.LightIndex == 53 ? SoftSpot(pageFlow - .83, 1.42) : falling;
+                return Mix(CreativeAccent ?? Color.FromArgb(48, 175, 255), Color.FromArgb(142, 245, 221), row / 4.0);
+            case MusicHeart:
+                amount = IsHeartKey(x, row) ? AudioLevel * (.58 + .42 * Limit(AudioLevel * 2 - distance * .33)) : 0;
+                return Mix(CreativeAccent ?? Color.FromArgb(255, 61, 122), Color.FromArgb(255, 147, 137), AudioLevel);
+            case MusicRunway:
+                double meter = AudioLevel * 7.8;
+                bool rail = row == 1 || row == 3;
+                amount = key.LightIndex == 98 ? AudioLevel : rail ? Limit(meter - Math.Abs(x - 7.6)) * AudioLevel : 0;
+                return Mix(CreativeAccent ?? Color.FromArgb(100, 244, 172), Color.FromArgb(251, 124, 92), Math.Abs(x - 7.6) / 8.0);
+            case MusicStars:
+                double star = .5 + .5 * Math.Sin(key.LightIndex * 2.399 + t * 2.2);
+                amount = Limit((star + AudioLevel * .9 - 1) * 2.7) * AudioLevel;
+                return Mix(CreativeAccent ?? Color.FromArgb(150, 119, 255), Color.FromArgb(124, 245, 255), star);
             case 0: amount = .25 + .75 * wave; break;
             case 1: amount = .16 + .8 * wave * wave; break;
             case 2: return shade;

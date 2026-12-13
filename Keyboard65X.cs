@@ -774,7 +774,8 @@ internal sealed class LightingWindow : Form
                         if (!window.ready) throw new InvalidOperationException(window.status.Text);
                         using (var pattern = new KeyboardPreview())
                         {
-                            foreach (int music in new[] { KeyboardPreview.Music, KeyboardPreview.MusicWings, KeyboardPreview.MusicRise })
+                            foreach (int music in Enumerable.Range(KeyboardPreview.Heart, KeyboardPreview.CreativeNames.Length)
+                                .Where(KeyboardPreview.UsesAudio))
                             {
                                 pattern.Effect = music;
                                 var silent = pattern.MakeFrame();
