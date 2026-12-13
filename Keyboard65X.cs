@@ -1,0 +1,532 @@
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Runtime.ExceptionServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using Microsoft.Win32.SafeHandles;
+
+internal sealed class Keyboard65X : IDisposable
+{
+    internal static readonly string[] Modes = { "波浪", "波光", "光谱", "海浪", "单点", "呼吸", "静态", "扩散", "梅花", "百花", "一字放射", "蛇形跑马灯", "汇聚" };
+    private const int ReportSize = 65;
+    private const int HidSuccess = 0x110000;
+    private readonly FileStream stream;
+    private readonly SafeFileHandle handle;
+    private readonly byte reportId;
+
+    private Keyboard65X(SafeFileHandle handle, byte reportId)
+    {
+        this.handle = handle;
+        this.reportId = reportId;
+        stream = new FileStream(handle, FileAccess.ReadWrite, 1, true);
+    }
+
+    internal static Keyboard65X Open()
+    {
+        var hid = new Guid("4d1e55b2-f16f-11cf-88cb-001111000030");
+        string[] interfaces = null;
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            int size;
+            int result = CM_Get_Device_Interface_List_SizeW(out size, ref hid, null, 0);
+            if (result != 0) throw new IOException("无法枚举 HID 设备，错误 " + result);
+            var buffer = new char[size];
+            result = CM_Get_Device_Interface_ListW(ref hid, null, buffer, size, 0);
+            if (result == 0x1A) continue;
+            if (result != 0) throw new IOException("无法获取 HID 设备列表，错误 " + result);
+            interfaces = new string(buffer).Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries);
+            break;
+        }
+        if (interfaces == null) throw new IOException("设备列表正在变化，请重试。");
+
+        string selectedPath = null;
+        byte selectedId = 0;
+        foreach (string path in interfaces)
+        {
+            if (!path.StartsWith(@"\\?\hid#vid_5566&pid_000a&", StringComparison.OrdinalIgnoreCase)) continue;
+            using (var candidate = CreateFileW(path, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero))
+            {
+                if (candidate.IsInvalid) continue;
+                var product = new StringBuilder(128);
+                if (!HidD_GetProductString(candidate, product, product.Capacity * 2) ||
+                    !Regex.IsMatch(product.ToString(), @"(^|[^A-Z0-9])65X([^A-Z0-9]|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                    continue;
+
+                IntPtr data;
+                if (!HidD_GetPreparsedData(candidate, out data)) continue;
+                try
+                {
+                    HidCaps caps;
+                    if (HidP_GetCaps(data, out caps) != HidSuccess || caps.UsagePage != 0xFF00 ||
+                        caps.Usage != 1 || caps.InputSize != ReportSize || caps.OutputSize != ReportSize)
+                        continue;
+                    var report = new byte[ReportSize];
+                    for (int id = 0; id <= byte.MaxValue; id++)
+                    {
+                        if (HidP_InitializeReportForID(0, (byte)id, data, report, report.Length) != HidSuccess ||
+                            HidP_InitializeReportForID(1, (byte)id, data, report, report.Length) != HidSuccess)
+                            continue;
+                        if (selectedPath != null) throw new IOException("检测到多个匹配接口，请只连接一把 65X 键盘。");
+                        selectedPath = path;
+                        selectedId = (byte)id;
+                    }
+                }
+                finally { HidD_FreePreparsedData(data); }
+            }
+        }
+        if (selectedPath == null) throw new IOException("未找到 TANNSEN 65X 的配置接口。请用 USB 数据线连接并切到有线模式。");
+        var device = CreateFileW(selectedPath, 0xC0000000, 3, IntPtr.Zero, 3, 0x40000000, IntPtr.Zero);
+        if (device.IsInvalid)
+        {
+            int error = Marshal.GetLastWin32Error();
+            device.Dispose();
+            throw new IOException("无法连接键盘。请关闭其他键盘配置软件后重试。Windows 错误 " + error);
+        }
+        try { return new Keyboard65X(device, selectedId); }
+        catch { device.Dispose(); throw; }
+    }
+
+    private async Task CompleteIo(Task io, int timeout)
+    {
+        using (var timer = new CancellationTokenSource())
+        {
+            if (await Task.WhenAny(io, Task.Delay(timeout, timer.Token)).ConfigureAwait(false) != io)
+            {
+                CancelIoEx(handle, IntPtr.Zero);
+                try { await io.ConfigureAwait(false); }
+                catch (IOException) { }
+                catch (OperationCanceledException) { }
+                throw new TimeoutException("键盘响应超时。请重新插拔数据线后重试。");
+            }
+            timer.Cancel();
+            await io.ConfigureAwait(false);
+        }
+    }
+
+    private async Task<byte[]> Exchange(byte command, byte[] report = null)
+    {
+        if (report == null) report = new byte[ReportSize];
+        report[0] = reportId;
+        report[1] = 0x55;
+        report[2] = command;
+        if (command == 5 || command == 6) report[5] = 32;
+        await CompleteIo(stream.WriteAsync(report, 0, report.Length), 1500).ConfigureAwait(false);
+        var response = new byte[ReportSize];
+        var deadline = Stopwatch.StartNew();
+        while (deadline.ElapsedMilliseconds < 1500)
+        {
+            var read = stream.ReadAsync(response, 0, response.Length);
+            await CompleteIo(read, Math.Max(1, 1500 - (int)deadline.ElapsedMilliseconds)).ConfigureAwait(false);
+            if (read.Result == response.Length && response[0] == reportId && response[1] == 0xAA && response[2] == command)
+                return response;
+        }
+        throw new IOException("键盘未确认灯光指令。");
+    }
+
+    private async Task<byte[]> Configure(Action<byte[]> edit)
+    {
+        await Exchange(1).ConfigureAwait(false);
+        byte[] current = null;
+        ExceptionDispatchInfo failure = null;
+        try
+        {
+            current = await Exchange(5).ConfigureAwait(false);
+            if (current[5] != 32) throw new IOException("键盘灯光配置的长度异常。");
+            if (edit != null)
+            {
+                edit(current);
+                await Exchange(6, current).ConfigureAwait(false);
+            }
+        }
+        catch (Exception error)
+        {
+            failure = ExceptionDispatchInfo.Capture(error);
+        }
+        if (failure != null)
+        {
+            try { await Exchange(2).ConfigureAwait(false); } catch { }
+            failure.Throw();
+        }
+        await Exchange(2).ConfigureAwait(false);
+        return current;
+    }
+
+    internal Task<byte[]> Read() { return Configure(null); }
+
+#if DIAGNOSTICS
+    internal async Task VerifyLighting()
+    {
+        var before = await Read().ConfigureAwait(false);
+        byte testLevel = (byte)(before[12] == 255 ? 240 : 255);
+        try
+        {
+            var changed = await Set(2, testLevel, null, Color.FromArgb(25, 121, 190)).ConfigureAwait(false);
+            Console.WriteLine("Verified mode {0}, brightness {1}, RGB {2:X2}{3:X2}{4:X2}", changed[11], changed[12], changed[17], changed[18], changed[19]);
+            changed = await Set(4, testLevel, 4, null).ConfigureAwait(false);
+            Console.WriteLine("Verified mode {0} and speed {1}", changed[11], 6 - changed[13]);
+        }
+        finally
+        {
+            Configure(data => Buffer.BlockCopy(before, 9, data, 9, 32)).GetAwaiter().GetResult();
+            var restored = Read().GetAwaiter().GetResult();
+            if (!before.Skip(9).Take(32).SequenceEqual(restored.Skip(9).Take(32)))
+                throw new IOException("Restoring original configuration failed");
+            Console.WriteLine("Original configuration restored and verified");
+        }
+    }
+#endif
+
+    internal async Task<byte[]> Set(byte? mode, byte brightness, byte? speed, Color? color)
+    {
+        if (mode.HasValue && mode.Value >= Modes.Length || speed.HasValue && (speed.Value < 1 || speed.Value > 5))
+            throw new ArgumentOutOfRangeException("灯光参数");
+        byte[] expected = await Configure(data =>
+        {
+            data[9] = 1;
+            data[10] = 0;
+            if (mode.HasValue) data[11] = mode.Value;
+            data[12] = brightness;
+            if (speed.HasValue) data[13] = (byte)(6 - speed.Value);
+            if (color.HasValue)
+            {
+                data[15] = 0;
+                data[17] = color.Value.R;
+                data[18] = color.Value.G;
+                data[19] = color.Value.B;
+            }
+        }).ConfigureAwait(false);
+
+        var actual = await Read().ConfigureAwait(false);
+        var fields = new[] { 11, 12, 13, 17, 18, 19 };
+        if (fields.Any(index => actual[index] != expected[index]))
+            throw new IOException("键盘返回的灯光设置与写入值不同。请重新读取当前设置。");
+        return actual;
+    }
+
+    public void Dispose() { stream.Dispose(); }
+
+    [StructLayout(LayoutKind.Explicit, Size = 64)]
+    private struct HidCaps
+    {
+        [FieldOffset(0)] public ushort Usage;
+        [FieldOffset(2)] public ushort UsagePage;
+        [FieldOffset(4)] public ushort InputSize;
+        [FieldOffset(6)] public ushort OutputSize;
+    }
+
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int CM_Get_Device_Interface_List_SizeW(out int size, ref Guid type, string device, int flags);
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int CM_Get_Device_Interface_ListW(ref Guid type, string device, [Out] char[] buffer, int size, int flags);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
+    [DllImport("kernel32.dll")]
+    private static extern bool CancelIoEx(SafeFileHandle handle, IntPtr overlapped);
+    [DllImport("hid.dll", CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    private static extern bool HidD_GetProductString(SafeFileHandle handle, StringBuilder value, int length);
+    [DllImport("hid.dll")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    private static extern bool HidD_GetPreparsedData(SafeFileHandle handle, out IntPtr data);
+    [DllImport("hid.dll")]
+    private static extern void HidD_FreePreparsedData(IntPtr data);
+    [DllImport("hid.dll")]
+    private static extern int HidP_GetCaps(IntPtr data, out HidCaps caps);
+    [DllImport("hid.dll")]
+    private static extern int HidP_InitializeReportForID(int type, byte id, IntPtr data, [Out] byte[] report, int length);
+}
+
+internal sealed class LightingWindow : Form
+{
+    private readonly ComboBox modes = new ComboBox();
+    private readonly TrackBar brightness = new TrackBar();
+    private readonly TrackBar speed = new TrackBar();
+    private readonly Label brightnessValue = new Label();
+    private readonly Label status = new Label();
+    private readonly Label colorInfo = new Label();
+    private readonly FlowLayoutPanel palette = new FlowLayoutPanel();
+    private readonly KeyboardPreview preview = new KeyboardPreview { Brightness = 0 };
+    private readonly Button apply = new Button();
+    private readonly Button read = new Button();
+    private readonly Button off = new Button();
+    private Color color;
+    private bool ready, busy, colorChanged, speedChanged;
+    private int currentMode;
+    private static readonly string[] ColorNames = { "红", "橙", "黄", "绿", "青", "蓝", "紫", "白" };
+    private static readonly Color[] Colors =
+    {
+        Color.FromArgb(255, 42, 73), Color.FromArgb(255, 118, 38), Color.FromArgb(255, 213, 63),
+        Color.FromArgb(74, 235, 105), Color.FromArgb(46, 235, 221), Color.FromArgb(0, 145, 255),
+        Color.FromArgb(162, 102, 255), Color.White
+    };
+
+    internal LightingWindow()
+    {
+        Text = "65X 键盘灯光";
+        Font = new Font("Microsoft YaHei UI", 10);
+        BackColor = Color.FromArgb(246, 248, 247);
+        ForeColor = Color.FromArgb(25, 47, 41);
+        AutoScaleMode = AutoScaleMode.Font;
+        StartPosition = FormStartPosition.CenterScreen;
+        ClientSize = new Size(670, 595);
+        MinimumSize = new Size(680, 635);
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(26, 18, 26, 15), ColumnCount = 1, RowCount = 11 };
+        foreach (int height in new[] { 41, 28, 148, 43, 45, 45, 42, 28, 45, 31 })
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        Controls.Add(layout);
+        layout.Controls.Add(new Label { Text = "键盘灯光", Font = new Font(Font.FontFamily, 21, FontStyle.Bold), AutoSize = true }, 0, 0);
+        layout.Controls.Add(new Label { Text = "TANNSEN 65X  ·  屏幕实时预览", AutoSize = true, ForeColor = Color.FromArgb(65, 91, 82) }, 0, 1);
+        preview.Dock = DockStyle.Fill;
+        preview.Margin = new Padding(0, 0, 0, 10);
+        layout.Controls.Add(preview, 0, 2);
+        modes.DropDownStyle = ComboBoxStyle.DropDownList;
+        modes.AccessibleName = "灯效";
+        modes.Items.AddRange(Keyboard65X.Modes);
+        modes.SelectedIndexChanged += delegate { UpdateControls(); PreviewDraft(); };
+        layout.Controls.Add(Row("灯效", modes, null), 0, 3);
+        brightness.Maximum = 255;
+        brightness.AccessibleName = "亮度";
+        brightness.TickStyle = TickStyle.None;
+        brightness.ValueChanged += delegate { brightnessValue.Text = Math.Round(brightness.Value * 100.0 / 255) + "%"; PreviewDraft(); };
+        layout.Controls.Add(Row("亮度", brightness, brightnessValue), 0, 4);
+        speed.Minimum = 1;
+        speed.Maximum = 5;
+        speed.AccessibleName = "速度";
+        speed.ValueChanged += delegate { if (!busy) speedChanged = true; PreviewDraft(); };
+        layout.Controls.Add(Row("速度", speed, null), 0, 5);
+        palette.Dock = DockStyle.Fill;
+        palette.WrapContents = false;
+        palette.Margin = new Padding(0);
+        for (int i = 0; i < Colors.Length; i++)
+        {
+            Color swatch = Colors[i];
+            var button = new Button
+            {
+                Text = ColorNames[i], BackColor = swatch, ForeColor = i == 5 || i == 6 ? Color.White : Color.FromArgb(20, 29, 30),
+                FlatStyle = FlatStyle.Flat, UseVisualStyleBackColor = false, Size = new Size(49, 33), AccessibleName = ColorNames[i] + "色"
+            };
+            button.Click += delegate { PickColor(swatch); };
+            palette.Controls.Add(button);
+        }
+        var customColor = new Button { Text = "更多颜色", Width = 108, Height = 33 };
+        customColor.Click += delegate
+        {
+            using (var picker = new ColorDialog { Color = color, FullOpen = true })
+                if (picker.ShowDialog(this) == DialogResult.OK) PickColor(picker.Color);
+        };
+        palette.Controls.Add(customColor);
+        layout.Controls.Add(palette, 0, 6);
+        colorInfo.Dock = DockStyle.Fill;
+        layout.Controls.Add(colorInfo, 0, 7);
+        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
+        read.Click += async delegate { await Run(false); };
+        off.Text = "预览关灯";
+        off.Click += delegate { brightness.Value = 0; };
+        apply.Text = "应用到键盘";
+        apply.BackColor = Color.FromArgb(23, 94, 77);
+        apply.ForeColor = Color.White;
+        apply.FlatStyle = FlatStyle.Flat;
+        var gallery = new Button { Text = "创意灯效预览" };
+        gallery.Click += delegate { using (var effects = new EffectGallery()) effects.ShowDialog(this); };
+        foreach (Button button in new[] { apply, read, off, gallery })
+        {
+            button.Size = new Size(118, 34);
+            actions.Controls.Add(button);
+        }
+        apply.Click += async delegate { await Run(true); };
+        layout.Controls.Add(actions, 0, 8);
+        status.Dock = DockStyle.Fill;
+        status.Text = "正在查找键盘…";
+        layout.Controls.Add(status, 0, 9);
+        layout.Controls.Add(new Label { Text = "关闭窗口即丢弃未应用的调整。屏幕灯效为近似预览。", AutoSize = true }, 0, 10);
+        UpdateControls();
+        Shown += async delegate { await Run(false); };
+    }
+
+    private static Control Row(string caption, Control input, Label detail)
+    {
+        var row = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, Margin = new Padding(0, 0, 0, 8) };
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 73));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 58));
+        row.Controls.Add(new Label { Text = caption, Anchor = AnchorStyles.Left, AutoSize = true }, 0, 0);
+        input.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+        row.Controls.Add(input, 1, 0);
+        if (detail != null) { detail.Anchor = AnchorStyles.Left; detail.AutoSize = true; row.Controls.Add(detail, 2, 0); }
+        return row;
+    }
+
+    private static bool CanColor(int mode)
+    {
+        return mode == 2 || mode == 9 || mode == 12;
+    }
+
+    private void PickColor(Color picked)
+    {
+        color = picked;
+        colorChanged = true;
+        if (!CanColor(modes.SelectedIndex)) modes.SelectedIndex = 12;
+        PreviewDraft();
+    }
+
+    private void PreviewDraft()
+    {
+        preview.Effect = modes.SelectedIndex;
+        preview.Brightness = brightness.Value;
+        preview.Speed = speed.Value;
+        preview.Tint = color;
+        preview.Invalidate();
+        int colorIndex = Array.FindIndex(Colors, swatch => swatch.ToArgb() == color.ToArgb());
+        colorInfo.Text = CanColor(modes.SelectedIndex)
+            ? "当前配色  " + (colorIndex < 0 ? "自定义" : ColorNames[colorIndex] + "色")
+            : "当前灯效使用内置配色。选色会将草稿切换到「汇聚」。";
+        for (int index = 0; index < Colors.Length && index < palette.Controls.Count; index++)
+        {
+            var swatch = (Button)palette.Controls[index];
+            swatch.FlatAppearance.BorderSize = CanColor(modes.SelectedIndex) && index == colorIndex ? 3 : 1;
+        }
+        if (ready && !busy) status.Text = "正在预览。点击「应用到键盘」才会保存。";
+    }
+
+    private void UpdateControls()
+    {
+        bool editable = ready && !busy;
+        modes.Enabled = brightness.Enabled = apply.Enabled = off.Enabled = editable;
+        int mode = modes.SelectedIndex;
+        speed.Enabled = editable && (mode == 4 || mode == 6 || mode == 8);
+        palette.Enabled = editable;
+        read.Text = ready ? "撤销未应用" : "重新读取";
+        read.Enabled = !busy;
+    }
+
+    private async Task Run(bool write)
+    {
+        if (busy) return;
+        byte? mode = modes.SelectedIndex >= 0 && modes.SelectedIndex != currentMode ? (byte?)modes.SelectedIndex : null;
+        byte level = (byte)brightness.Value;
+        byte? rate = speedChanged && speed.Enabled ? (byte?)speed.Value : null;
+        Color? rgb = colorChanged && CanColor(modes.SelectedIndex) ? (Color?)color : null;
+        busy = true;
+        UpdateControls();
+        status.Text = write ? "正在写入并读回验证…" : "正在读取键盘设置…";
+        try
+        {
+            byte[] state = await Task.Run(async () =>
+            {
+                using (var device = Keyboard65X.Open())
+                    return write ? await device.Set(mode, level, rate, rgb) : await device.Read();
+            });
+            currentMode = state[11];
+            modes.SelectedIndex = currentMode < Keyboard65X.Modes.Length ? currentMode : -1;
+            brightness.Value = state[12];
+            brightnessValue.Text = Math.Round(brightness.Value * 100.0 / 255) + "%";
+            speed.Value = Math.Min(5, Math.Max(1, 6 - state[13]));
+            color = Color.FromArgb(state[17], state[18], state[19]);
+            PreviewDraft();
+            colorChanged = speedChanged = false;
+            ready = true;
+            status.Text = write ? "键盘已确认灯光设置。" : (modes.SelectedIndex < 0 ? "已连接。当前灯效未收录，可保留或选择新灯效。" : "已连接并读取当前灯光设置。");
+        }
+        catch (Exception ex)
+        {
+            ready = false;
+            status.Text = ex.Message;
+        }
+        finally { busy = false; UpdateControls(); }
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        if (busy && e.CloseReason == CloseReason.UserClosing) e.Cancel = true;
+        base.OnFormClosing(e);
+    }
+
+    [STAThread]
+    private static int Main(string[] args)
+    {
+#if DIAGNOSTICS
+        if (args.Length == 1 && args[0] == "--draft-test")
+        {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            byte[] before;
+            using (var device = Keyboard65X.Open()) before = device.Read().GetAwaiter().GetResult();
+            using (var audio = new SystemAudioLevel()) Console.WriteLine("Audio peak meter opened, level {0}", audio.Peak());
+            Exception failure = null;
+            using (var window = new LightingWindow { ShowInTaskbar = false, Opacity = 0 })
+            {
+                window.Shown += async delegate
+                {
+                    try
+                    {
+                        for (int retry = 0; !window.ready && retry < 80; retry++) await Task.Delay(50);
+                        if (!window.ready) throw new InvalidOperationException(window.status.Text);
+                        window.modes.SelectedIndex = 6;
+                        ((Button)window.palette.Controls[0]).PerformClick();
+                        window.brightness.Value = 77;
+                        if (window.preview.Effect != 12 || window.preview.Brightness != 77 ||
+                            window.preview.Tint.ToArgb() != Colors[0].ToArgb())
+                            throw new InvalidOperationException("The preview did not reflect the color and brightness controls.");
+                        window.off.PerformClick();
+                        if (window.preview.Brightness != 0) throw new InvalidOperationException("Off preview failed.");
+                        window.read.PerformClick();
+                        for (int retry = 0; window.busy && retry < 80; retry++) await Task.Delay(50);
+                        if (!window.ready || window.preview.Brightness != before[12]) throw new InvalidOperationException("Undo failed.");
+                        window.PickColor(Colors[6]);
+                        using (var bitmap = new Bitmap(window.Width, window.Height))
+                        {
+                            window.DrawToBitmap(bitmap, new Rectangle(0, 0, window.Width, window.Height));
+                            bitmap.Save("work/preview-test.png");
+                        }
+                    }
+                    catch (Exception error) { failure = error; }
+                    finally { window.Close(); }
+                };
+                Application.Run(window);
+            }
+            if (failure != null) throw failure;
+            using (var device = Keyboard65X.Open())
+            {
+                var after = device.Read().GetAwaiter().GetResult();
+                if (!before.Skip(9).Take(32).SequenceEqual(after.Skip(9).Take(32)))
+                    throw new InvalidOperationException("Closing after preview changed keyboard settings.");
+            }
+            Console.WriteLine("Draft preview, undo and closing without apply verified.");
+            return 0;
+        }
+        if (args.Length == 1 && (args[0] == "--read" || args[0] == "--verify"))
+        {
+            try
+            {
+                using (var device = Keyboard65X.Open())
+                {
+                    byte[] state = device.Read().GetAwaiter().GetResult();
+                    if (args[0] == "--verify")
+                        device.VerifyLighting().GetAwaiter().GetResult();
+                    Console.WriteLine("Mode={0} Brightness={1} Speed={2} RGB={3:X2}{4:X2}{5:X2}", state[11], state[12], state[13], state[17], state[18], state[19]);
+                }
+                return 0;
+            }
+            catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+        }
+#endif
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        bool first;
+        using (var singleton = new Mutex(true, @"Local\Tannsen65XLightingPanel", out first))
+        {
+            if (first) Application.Run(new LightingWindow());
+            else MessageBox.Show("键盘灯光面板已经打开。", "65X 键盘灯光");
+        }
+        return 0;
+    }
+}
