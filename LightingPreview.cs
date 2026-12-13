@@ -8,7 +8,7 @@ using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-internal enum EffectCategory { All, Board, Motion, Patterns, Layout, Audio, Custom }
+internal enum EffectCategory { All, Board, Flow, Chase, Patterns, Nature, Layout, Audio, Custom }
 
 internal sealed class KeyboardPreview : Control
 {
@@ -19,7 +19,11 @@ internal sealed class KeyboardPreview : Control
         Countdown = 37, Lightning = 38, Sunrise = 39, Diamond = 40, Gem = 41, BorderChase = 42,
         PageWaterfall = 43, MusicHeart = 44, MusicRunway = 45, MusicStars = 46,
         Lanterns = 47, Snow = 48, Petals = 49, Fireworks = 50, RainbowArch = 51, Corners = 52,
-        Navigation = 53, Lake = 54, Lighthouses = 55, MusicOrbit = 56, MusicLadder = 57, MusicMosaic = 58;
+        Navigation = 53, Lake = 54, Lighthouses = 55, MusicOrbit = 56, MusicLadder = 57, MusicMosaic = 58,
+        Butterfly = 59, PixelRocket = 60, PixelSmile = 61, Peacock = 62, PixelNote = 63, MoonPhases = 64,
+        StarGate = 65, EnergyWalls = 66, LaserMaze = 67, Race = 68, ArrowBlades = 69, PagePortal = 70,
+        MatrixRain = 71, CloudStorm = 72, Koi = 73, Pinwheel = 74, PolarNight = 75,
+        MusicTunnel = 76, MusicTiles = 77, MusicEclipse = 78;
     internal static readonly string[] CreativeNames =
     {
         "一箭穿心", "音乐律动", "极光扫过", "星环公转", "空格起航", "方向键接力",
@@ -29,13 +33,16 @@ internal sealed class KeyboardPreview : Control
         "数字倒数", "折线闪电", "日出日落", "菱形回声", "宝石追逐", "键盘环游",
         "翻页瀑布", "音乐心跳", "音乐跑道", "音乐星点", "花灯对舞", "落雪", "落樱",
         "烟花散开", "彩虹桥", "四角接力", "导航岛", "湖光叠浪", "双塔灯语",
-        "音乐光环", "音乐阶梯", "音乐拼图"
+        "音乐光环", "音乐阶梯", "音乐拼图", "霓虹蝴蝶", "像素火箭", "眨眼笑脸", "孔雀开屏",
+        "跳跃音符", "月相轮转", "星门跃迁", "冷暖交锋", "激光迷宫", "外圈竞速", "四向光刃",
+        "翻页传送门", "代码雨", "云海电光", "锦鲤巡游", "旋转风车", "极夜流光",
+        "音乐霓虹隧道", "音乐跳格", "音乐日蚀"
     };
     internal static bool IsCreative(int id) { return id >= Heart && id < Heart + CreativeNames.Length; }
     internal static bool UsesAudio(int id)
     {
         return id == Music || id == MusicWings || id == MusicRise || id >= MusicHeart && id <= MusicStars ||
-            id >= MusicOrbit && id <= MusicMosaic;
+            id >= MusicOrbit && id <= MusicMosaic || id >= MusicTunnel && id <= MusicEclipse;
     }
 
     internal static EffectCategory Category(int id)
@@ -43,12 +50,18 @@ internal sealed class KeyboardPreview : Control
         if (UsesAudio(id)) return EffectCategory.Audio;
         switch (id)
         {
-            case Heart: case Orbit: case Fireflies: case Chess: case Hourglass: case Lanterns:
-            case Snow: case Petals: case Fireworks: case RainbowArch: return EffectCategory.Patterns;
+            case Aurora: case Tide: case Diamond: case Lake: case StarGate: case EnergyWalls:
+            case Pinwheel: case PolarNight: return EffectCategory.Flow;
+            case Scanner: case Comet: case Pendulum: case PaperPlane: case TwinTrains: case Lightning: case Gem:
+            case LaserMaze: case MatrixRain: return EffectCategory.Chase;
+            case Heart: case Chess: case Hourglass: case Lanterns: case Brackets: case Fireworks: case RainbowArch:
+            case Butterfly: case PixelRocket: case PixelSmile: case Peacock: case PixelNote: return EffectCategory.Patterns;
+            case Orbit: case Meteor: case Rain: case Fireflies: case Sunrise: case Snow: case Petals:
+            case MoonPhases: case CloudStorm: case Koi: return EffectCategory.Nature;
             case SpaceLaunch: case ArrowCascade: case GameKeys: case PageBeacon: case Runway:
-            case ArrowOrbit: case Brackets: case Countdown: case BorderChase: case PageWaterfall:
-            case Corners: case Navigation: case Lighthouses: return EffectCategory.Layout;
-            default: return EffectCategory.Motion;
+            case ArrowOrbit: case Countdown: case BorderChase: case PageWaterfall:
+            case Corners: case Navigation: case Lighthouses: case Race: case ArrowBlades: case PagePortal: return EffectCategory.Layout;
+            default: throw new ArgumentOutOfRangeException("id", "创意灯效缺少分类。");
         }
     }
     private readonly Stopwatch elapsed = Stopwatch.StartNew();
@@ -142,6 +155,10 @@ internal sealed class KeyboardPreview : Control
     private static readonly int[] ClockwiseArrows = { 90,106,105,104 };
     private static readonly int[] NumberKeysDescending = { 25,24,23,22,21,20,19,18,17,26 };
     private static readonly int[] Zigzag = { 20,42,63,81,67,86,98 };
+    private static readonly string[] ButterflyShape = { "110000011", "111010111", "011111110", "110111011", "010010010" };
+    private static readonly string[] RocketShape = { "00100", "01110", "01110", "11111", "00100" };
+    private static readonly string[] FaceShape = { "0111110", "1000001", "1000001", "1010101", "0101010" };
+    private static readonly string[] NoteShape = { "0001110", "0001010", "0001000", "0111000", "0110000" };
 
     private static double SoftSpot(double distance, double radius)
     {
@@ -156,8 +173,13 @@ internal sealed class KeyboardPreview : Control
 
     private static bool IsHeartKey(double x, int row)
     {
-        int column = (int)Math.Floor(x - 4.3);
-        return column >= 0 && column < 7 && HeartShape[row][column] == '1';
+        return Pixel(HeartShape, x - 4.3, row);
+    }
+
+    private static bool Pixel(string[] image, double x, int row)
+    {
+        int column = (int)Math.Floor(x);
+        return row >= 0 && row < image.Length && column >= 0 && column < image[row].Length && image[row][column] == '1';
     }
 
     private Color Light(Key key, int row, double t, out double amount)
@@ -448,6 +470,155 @@ internal sealed class KeyboardPreview : Control
                 double tile = .5 + .5 * Math.Cos(Math.Floor(x / 1.8) * 2.1 + row * 2.8 - t * 1.75);
                 amount = Limit((AudioLevel * 1.27 - tile) * 3.9) * AudioLevel;
                 return Mix(CreativeAccent ?? Color.FromArgb(137, 134, 255), Color.FromArgb(69, 247, 221), tile);
+            case Butterfly:
+                double wingBeat = .5 + .5 * Math.Cos(t * 2.8);
+                double wingX = (x - 8) / (.73 + .34 * wingBeat) + 4.5;
+                bool butterfly = Pixel(ButterflyShape, wingX, row);
+                double wingFade = Limit(Math.Abs(x - 8) / 4.5);
+                amount = butterfly ? .62 + .38 * wingBeat * wingFade : 0;
+                return Mix(CreativeAccent ?? Color.FromArgb(235, 85, 254), Color.FromArgb(75, 237, 244), wingFade);
+            case PixelRocket:
+                double rocketTime = t % 4.35;
+                int liftRows = (int)(rocketTime * 1.9) - 1;
+                double rocketX = x - (5.5 + rocketTime * .52);
+                bool rocket = Pixel(RocketShape, rocketX, row + liftRows);
+                double burn = SoftSpot(x - (8 + rocketTime * .52), 1.14) *
+                    SoftSpot(row + liftRows - 4.5, 1.5) * Limit(1 - rocketTime / 4.35);
+                amount = rocket ? .92 : burn;
+                return rocket && row + liftRows < 4 ? CreativeAccent ?? Color.FromArgb(97, 213, 254)
+                    : Mix(Color.OrangeRed, Color.Gold, burn);
+            case PixelSmile:
+                double faceX = x - (4.2 + Math.Sin(t * .78) * .75);
+                int eyeColumn = (int)Math.Floor(faceX);
+                bool wink = t % 4.2 >= 3.36 && t % 4.2 <= 3.95;
+                bool eye = row == 1 && (eyeColumn == 2 || eyeColumn == 4 && !wink);
+                bool smile = row == 4 && eyeColumn == 3;
+                amount = eye || smile ? .96 : Pixel(FaceShape, faceX, row) ? .70 : 0;
+                return eye ? Color.FromArgb(255, 151, 107) : CreativeAccent ?? Color.FromArgb(255, 215, 105);
+            case Peacock:
+                double fanX = (x - 8) / 2.55, fanY = 4.4 - row;
+                double fanAngle = Math.Atan2(fanX, fanY);
+                double openFan = .37 + .77 * (.5 + .5 * Math.Sin(t * 1.63));
+                double feather = Math.Pow(Math.Abs(Math.Cos(fanAngle * 7.3)), 4);
+                double arc = SoftSpot(Math.Sqrt(fanX * fanX + fanY * fanY) - 3.24, 1.36);
+                amount = Math.Abs(fanAngle) < openFan ? arc * (.24 + .76 * feather) : 0;
+                if (key.LightIndex == 98) amount = .59 + .38 * wave;
+                return Mix(CreativeAccent ?? Color.FromArgb(64, 225, 177), Spectrum(fanAngle * 2.4 + t), feather);
+            case PixelNote:
+                double noteBounce = t % 3.6;
+                int noteOffset = (int)Math.Round(-1.35 * Math.Sin(noteBounce / 3.6 * Math.PI));
+                double noteX = x - (4.05 + noteBounce * 1.6);
+                bool note = Pixel(NoteShape, noteX, row - noteOffset);
+                bool noteEcho = Pixel(NoteShape, noteX + 2.3, row - noteOffset);
+                amount = note ? .93 : noteEcho ? .26 : 0;
+                return note ? CreativeAccent ?? Color.FromArgb(144, 251, 109) : Color.FromArgb(89, 189, 255);
+            case MoonPhases:
+                double moonX = (x - 7.9) / 2.9;
+                double moonY = (row - 1.9) / 1.66;
+                double disk = 1.12 - moonX * moonX - moonY * moonY;
+                double terminator = Math.Cos(t * .93);
+                double moonlight = moonX * Math.Sin(t * .93) + Math.Sqrt(Math.Max(0, disk)) * terminator;
+                amount = disk >= 0 ? Limit(moonlight * 3) * Limit(disk * 5) : 0;
+                return Mix(CreativeAccent ?? Color.FromArgb(162, 190, 255), Color.FromArgb(250, 238, 213), amount);
+            case StarGate:
+                double gateRadius = t * 2.65 % 6.7;
+                double gate = SoftSpot(distance - gateRadius, .75);
+                double gateBehind = SoftSpot(distance - gateRadius + 1.25, .71);
+                double gateSpark = .4 + .6 * Math.Pow(.5 + .5 * Math.Cos(key.LightIndex * 1.21 + t * 4.2), 2);
+                amount = Math.Max(gate * gateSpark, gateBehind * .55);
+                return gate > gateBehind ? CreativeAccent ?? Color.FromArgb(81, 225, 255) : Color.FromArgb(195, 88, 255);
+            case EnergyWalls:
+                double impact = t % 4.5;
+                double wallLeft = impact * 4.9, wallRight = 16 - wallLeft;
+                double coolWall = SoftSpot(x - wallLeft - row * .27, 1.8);
+                double warmWall = SoftSpot(x - wallRight + (4 - row) * .27, 1.8);
+                double flash = SoftSpot(impact - 1.62, .63) * SoftSpot(x - 8.2, 2.64);
+                amount = Math.Max(Math.Max(coolWall, warmWall), flash);
+                return Mix(Mix(CreativeAccent ?? Color.FromArgb(44, 181, 255), Color.FromArgb(255, 100, 68), warmWall / (.01 + coolWall + warmWall)),
+                    Color.White, .78 * flash);
+            case LaserMaze:
+                double laserX = 8 + 7.8 * Math.Sin(t * 1.21);
+                double laserY = 2 + 2.2 * Math.Cos(t * 1.84);
+                double verticalLaser = SoftSpot(x - laserX - (row - 2) * .28, .93);
+                double horizontalLaser = SoftSpot(row - laserY, .53) * SoftSpot(x - laserX, 5.2);
+                amount = Math.Max(verticalLaser, horizontalLaser * .82);
+                return Mix(CreativeAccent ?? Color.FromArgb(255, 68, 166), Color.FromArgb(94, 254, 139), horizontalLaser);
+            case Race:
+                int track = Array.IndexOf(Perimeter, key.LightIndex);
+                double raceA = Tail(t * 9.4 % Perimeter.Length, track, Perimeter.Length, 4.4);
+                double raceB = Tail((t * 7.7 + Perimeter.Length * .46) % Perimeter.Length, track, Perimeter.Length, 4.1);
+                amount = Math.Max(raceA, raceB);
+                return raceA >= raceB ? CreativeAccent ?? Color.FromArgb(60, 232, 255) : Color.FromArgb(255, 109, 63);
+            case ArrowBlades:
+                double bladeTime = t % 5.4;
+                int bladeDirection = (int)(bladeTime / 1.35);
+                double bladeProgress = (bladeTime % 1.35) * 1.3;
+                double bladeDistance = Math.Abs(x - 14.72) / 4.2 + Math.Abs(row - 3.5) * .48;
+                bool bladeSide = bladeDirection == 0 ? row <= 3 : bladeDirection == 1 ? x >= 14.2 :
+                    bladeDirection == 2 ? row == 4 : x <= 14.1;
+                amount = key.LightIndex == ClockwiseArrows[bladeDirection] ? .98
+                    : bladeSide ? .91 * SoftSpot(bladeDistance - bladeProgress, .66) : 0;
+                return CreativeAccent ?? Spectrum(bladeDirection * 1.38 + bladeProgress * .26);
+            case PagePortal:
+                double portalTime = t % 4.4;
+                int entry = portalTime < 2.2 ? 32 : 53;
+                int exit = entry == 32 ? 53 : 32;
+                double portalTravel = portalTime % 2.2;
+                double transfer = Math.Max(0, Math.Sin(portalTravel / 2.2 * Math.PI));
+                double tunnelX = 15.7 - transfer * 5.9;
+                amount = key.LightIndex == entry ? SoftSpot(portalTravel, .84)
+                    : key.LightIndex == exit ? SoftSpot(portalTravel - 1.72, .75)
+                    : transfer * SoftSpot(x - tunnelX, 2.1) * SoftSpot(row - (entry == 32 ? 1.55 : 2.1), .95);
+                return Mix(CreativeAccent ?? Color.FromArgb(116, 91, 255), Color.FromArgb(46, 238, 226), transfer);
+            case MatrixRain:
+                int stream = (int)(x + .14);
+                double glyph = (t * (2.1 + stream % 4 * .46) + stream * 2.77) % 8.5 - 1;
+                double afterGlyph = glyph - row;
+                amount = afterGlyph < -.3 ? 0 : SoftSpot(afterGlyph, 2.65);
+                return Mix(CreativeAccent ?? Color.FromArgb(59, 222, 116), Color.FromArgb(211, 255, 183), SoftSpot(afterGlyph, .52));
+            case CloudStorm:
+                double storm = t % 5.8;
+                double cloudCenter = 3.5 + storm * 1.65;
+                double cloud = SoftSpot(row - .68, 1.13) * SoftSpot(x - cloudCenter, 3.44);
+                double bolt = SoftSpot(storm - 2.95, 1.16) * SoftSpot(x - cloudCenter + row * .69, .76);
+                amount = Math.Max(cloud * .67, bolt);
+                return Mix(CreativeAccent ?? Color.FromArgb(84, 115, 243), Color.FromArgb(234, 216, 255), bolt);
+            case Koi:
+                double swim = t * 1.46;
+                double fishX = 8 + 5.75 * Math.Cos(swim);
+                double fishY = 2 + 1.64 * Math.Sin(swim);
+                double fishHead = SoftSpot(x - fishX, 1.25) * SoftSpot(row - fishY, 1.02);
+                double fishTail = SoftSpot(x - (8 + 5.75 * Math.Cos(swim - .44)), 1.07) *
+                    SoftSpot(row - (2 + 1.64 * Math.Sin(swim - .44)), .86);
+                amount = Math.Max(fishHead, .68 * fishTail);
+                return Mix(CreativeAccent ?? Color.FromArgb(251, 108, 56), Color.FromArgb(253, 221, 163), fishHead);
+            case Pinwheel:
+                double spinAngle = Math.Atan2(row - 2, (x - 8) / 3.05);
+                double vane = Math.Pow(.5 + .5 * Math.Cos(spinAngle * 4 - t * 3.65 - distance * .7), 4);
+                amount = vane * Limit(1 - distance / 4.85);
+                Color spinColor = Spectrum(spinAngle + t * .48);
+                return CreativeAccent.HasValue ? Mix(spinColor, CreativeAccent.Value, .45) : spinColor;
+            case PolarNight:
+                double curtain = 1.7 + 1.32 * Math.Sin(x * .44 + t * 1.23);
+                double ribbon = SoftSpot(row - curtain, 1.08);
+                double reflection = .41 * SoftSpot(row - curtain - 1.75, .71);
+                amount = Math.Max(ribbon, reflection) * (.48 + .52 * (.5 + .5 * Math.Sin(x * .8 - t * 2.8)));
+                return Mix(CreativeAccent ?? Color.FromArgb(45, 251, 189), Color.FromArgb(116, 118, 250), Limit((x - 2) / 12));
+            case MusicTunnel:
+                double tunnelDist = Math.Max(Math.Abs(x - 8) / 2.8, Math.Abs(row - 2));
+                double tunnelRing = AudioLevel * 3.57;
+                amount = AudioLevel * (SoftSpot(tunnelDist - tunnelRing, .93) + .32 * SoftSpot(tunnelDist - tunnelRing + .94, .71));
+                return Mix(CreativeAccent ?? Color.FromArgb(53, 227, 255), Color.FromArgb(244, 83, 222), Limit(tunnelDist / 3));
+            case MusicTiles:
+                int block = ((int)(x * .65) + row * 7) % 11;
+                double tileThreshold = .25 + .75 * (.5 + .5 * Math.Cos(block * 2.29 + t * 2.08));
+                amount = AudioLevel * SoftSpot(AudioLevel - tileThreshold, .25);
+                return CreativeAccent ?? Spectrum(block * .65 + row * .22);
+            case MusicEclipse:
+                double eclipseDistance = Math.Sqrt(Math.Pow((x - 8) / 2.6, 2) + Math.Pow(row - 2, 2));
+                double halo = SoftSpot(eclipseDistance - (1.58 + AudioLevel * 1.45), .85);
+                amount = halo * AudioLevel;
+                return Mix(CreativeAccent ?? Color.FromArgb(255, 146, 68), Color.FromArgb(255, 235, 162), halo);
             case 0: amount = .25 + .75 * wave; break;
             case 1: amount = .16 + .8 * wave * wave; break;
             case 2: return shade;
@@ -480,8 +651,12 @@ internal sealed class KeyboardPreview : Control
 
     internal byte[] MakeFrame(bool fullBrightness = false)
     {
-        double time = AnimationTime;
         var selected = singleFrame ?? (custom == null ? null : custom.At(elapsed.Elapsed.TotalMilliseconds));
+        return RenderFrame(AnimationTime, selected, fullBrightness);
+    }
+
+    private byte[] RenderFrame(double time, EffectFrame selected, bool fullBrightness)
+    {
         var frameData = selected == null ? new byte[436] : (byte[])selected.Colors.Clone();
         if (selected != null)
         {
@@ -505,6 +680,24 @@ internal sealed class KeyboardPreview : Control
         }
         return frameData;
     }
+
+#if DIAGNOSTICS
+    internal void VerifyNewAnimations()
+    {
+        for (int id = Butterfly; id <= MusicEclipse; id++)
+        {
+            Effect = id;
+            var samples = Enumerable.Range(0, 20).Select(step =>
+            {
+                AudioLevel = step % 4 == 0 ? .81f : .43f;
+                return RenderFrame(step * .28, null, true);
+            }).Where(frame => frame.Where((value, index) => index % 4 != 3).Any(value => value != 0)).ToArray();
+            if (samples.Length < 3 || samples.Skip(1).All(frame => frame.SequenceEqual(samples[0])))
+                throw new InvalidOperationException("Effect does not produce a visible animation: " + CreativeNames[id - Heart]);
+        }
+        AudioLevel = 0;
+    }
+#endif
 
     private float KeyUnit { get { return Math.Min((ClientSize.Width - 12) / 16.25f, (ClientSize.Height - 10) / 5f); } }
 

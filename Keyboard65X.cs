@@ -408,7 +408,8 @@ internal sealed class LightingWindow : Form
         modes.AccessibleName = "灯效";
         categories.DropDownStyle = ComboBoxStyle.DropDownList;
         categories.AccessibleName = "灯效分类";
-        categories.Items.AddRange(new object[] { "全部灯效", "板载灯效", "流动追逐", "图案节日", "布局专属", "音乐律动", "我的灯效" });
+        categories.Items.AddRange(new object[] { "全部灯效", "板载灯效", "波纹光带", "追逐扫描",
+            "图案节日", "自然星空", "布局专属", "音乐律动", "我的灯效" });
         var effectControls = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1, Margin = new Padding(0, 0, 0, 8) };
         effectControls.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         effectControls.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 73));
@@ -893,8 +894,22 @@ internal sealed class LightingWindow : Form
                     {
                         for (int retry = 0; !window.ready && retry < 80; retry++) await Task.Delay(50);
                         if (!window.ready) throw new InvalidOperationException(window.status.Text);
+                        var listed = new HashSet<int>();
+                        foreach (EffectCategory category in Enum.GetValues(typeof(EffectCategory)))
+                        {
+                            if (category == EffectCategory.All) continue;
+                            window.PopulateModes(category, -1, false);
+                            foreach (EffectOption choice in window.modes.Items)
+                            {
+                                if (CategoryOf(choice.Id) != category || !listed.Add(choice.Id))
+                                    throw new InvalidOperationException("An effect appears in the wrong category or more than once.");
+                            }
+                        }
+                        if (!listed.SetEquals(window.AllEffects().Select(choice => choice.Id)))
+                            throw new InvalidOperationException("One or more effects are absent from the categories.");
                         using (var pattern = new KeyboardPreview())
                         {
+                            pattern.VerifyNewAnimations();
                             foreach (int music in Enumerable.Range(KeyboardPreview.Heart, KeyboardPreview.CreativeNames.Length)
                                 .Where(KeyboardPreview.UsesAudio))
                             {
@@ -915,6 +930,7 @@ internal sealed class LightingWindow : Form
                             AdjustAudioPeak(.1f, 50) >= AdjustAudioPeak(.1f, 100) ||
                             AdjustAudioPeak(0, 100) != 0 || AdjustAudioPeak(1, 100) != 1)
                             throw new InvalidOperationException("The sensitivity control did not adjust and bound the audio gain.");
+                        Console.WriteLine("Every effect is categorized once. Music filtering and sensitivity verified.");
                         using (var bitmap = new Bitmap(window.Width, window.Height))
                         {
                             window.DrawToBitmap(bitmap, new Rectangle(0, 0, window.Width, window.Height));
