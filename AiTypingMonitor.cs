@@ -92,9 +92,11 @@ internal sealed class AiTypingMonitor : IDisposable
     private static bool IsEditable(AutomationElement element, uint process)
     {
         var info = element.Current;
-        if (info.ProcessId != process || !info.HasKeyboardFocus || info.IsPassword || info.ControlType != ControlType.Edit) return false;
+        if (info.ProcessId != process || !info.HasKeyboardFocus || info.IsPassword) return false;
         object pattern;
-        return !element.TryGetCurrentPattern(ValuePattern.Pattern, out pattern) || !((ValuePattern)pattern).Current.IsReadOnly;
+        if (info.ControlType != ControlType.Edit && info.ControlType != ControlType.Document) return false;
+        if (element.TryGetCurrentPattern(ValuePattern.Pattern, out pattern)) return !((ValuePattern)pattern).Current.IsReadOnly;
+        return info.ControlType == ControlType.Edit;
     }
 
     private static void RemoveHandler(AutomationElement element, AutomationEventHandler handler)
@@ -111,6 +113,9 @@ internal sealed class AiTypingMonitor : IDisposable
         switch ((Path.GetFileName(path) ?? "").ToLowerInvariant())
         {
             case "codex.exe": return "codex";
+            case "chatgpt.exe":
+                // Codex for Windows is distributed with a ChatGPT.exe frontend.
+                return path.IndexOf("\\WindowsApps\\OpenAI.Codex_", StringComparison.OrdinalIgnoreCase) >= 0 ? "codex" : null;
             case "zcode.exe": case "zcode-desktop.exe": return "zcode";
             case "gemini.exe": case "gemini-desktop.exe": return "gemini";
             default: return null;

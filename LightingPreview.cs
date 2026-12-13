@@ -927,6 +927,7 @@ internal sealed class LivePreviewOutput
     private TaskCompletionSource<bool> nextFrame;
     private bool stopRequested;
     internal bool IsActive { get { return !session.IsCompleted; } }
+    internal int AcknowledgedAiVersion { get; private set; }
 #if DIAGNOSTICS
     internal int LastSentEffect { get; private set; }
     internal byte[] LastSentFrame { get; private set; }
@@ -936,6 +937,7 @@ internal sealed class LivePreviewOutput
     internal LivePreviewOutput(KeyboardPreview preview)
     {
         this.preview = preview;
+        AcknowledgedAiVersion = -1;
 #if DIAGNOSTICS
         LastSentEffect = -1;
 #endif
@@ -945,6 +947,7 @@ internal sealed class LivePreviewOutput
     {
         if (IsActive) return;
         stopRequested = false;
+        AcknowledgedAiVersion = -1;
         session = StreamFrames();
     }
 
@@ -979,9 +982,11 @@ internal sealed class LivePreviewOutput
                         nextFrame = wake;
                         byte[] frame = preview.MakeFrame();
                         int renderedEffect = preview.Effect;
-                        if (previous == null || renderedEffect != previousEffect || !frame.SequenceEqual(previous))
+                        int aiVersion = renderedEffect == KeyboardPreview.AiStatusEffect ? preview.AiStateVersion : -1;
+                        if (previous == null || renderedEffect != previousEffect || aiVersion != AcknowledgedAiVersion || !frame.SequenceEqual(previous))
                         {
                             await device.WriteLiveFrame(frame);
+                            AcknowledgedAiVersion = aiVersion;
 #if DIAGNOSTICS
                             LastSentEffect = renderedEffect;
                             LastSentFrame = frame;

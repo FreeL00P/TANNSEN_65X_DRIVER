@@ -13,6 +13,7 @@ internal sealed partial class KeyboardPreview
     private readonly Stopwatch aiClock = Stopwatch.StartNew();
     private AiPhase aiPhase;
     private string aiClient;
+    internal int AiStateVersion { get; private set; }
 
     private static string[] MusicShowNames()
     {
@@ -35,6 +36,7 @@ internal sealed partial class KeyboardPreview
         if (aiPhase == phase && aiClient == client) return;
         aiPhase = phase;
         aiClient = client;
+        AiStateVersion++;
         aiClock.Restart();
     }
 

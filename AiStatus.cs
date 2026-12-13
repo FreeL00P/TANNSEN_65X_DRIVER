@@ -425,7 +425,7 @@ internal static class AiHookConfig
                 else
                 {
                     handler["type"] = "command";
-                    handler["command"] = ShellCommand(client, name);
+                    handler["command"] = ShellCommand(client, name, bridge);
                     handler["timeout"] = client == "gemini" ? 2500 : 3;
                     if (client == "gemini") handler["name"] = "tannsen-65x-ai";
                 }
@@ -452,12 +452,12 @@ internal static class AiHookConfig
         finally { if (File.Exists(staging)) File.Delete(staging); }
     }
 
-    internal static string ShellCommand(string client, string name)
+    internal static string ShellCommand(string client, string name, string bridge = null)
     {
         // A cmd built-in at the beginning makes this work for /C runners even when
         // the user's AppData path contains spaces. START /WAIT preserves the hook lifetime.
-        return @"@for %I in (""%LOCALAPPDATA%\Tannsen65XLighting\ai-bridge-v1.exe"") do @start """" /b /wait ""%~fI"" --ai-event "
-            + client + " " + name;
+        string executable = bridge ?? @"%LOCALAPPDATA%\Tannsen65XLighting\ai-bridge-v1.exe";
+        return "@for %I in (\"" + executable + "\") do @start \"\" /b /wait \"%~fI\" --ai-event " + client + " " + name;
     }
 
     private static bool IsManaged(object entry, string client, string bridge)
@@ -466,7 +466,8 @@ internal static class AiHookConfig
         object command;
         if (hook == null || !hook.TryGetValue("command", out command)) return false;
         string text = command as string ?? "";
-        if (client != "zcode") return EventNames(client).Any(name => text == ShellCommand(client, name));
+        if (client != "zcode") return EventNames(client).Any(name =>
+            text == ShellCommand(client, name) || text == ShellCommand(client, name, bridge));
         object args;
         return String.Equals(text, bridge, StringComparison.OrdinalIgnoreCase) && hook.TryGetValue("args", out args) &&
             args is System.Collections.IList && ((System.Collections.IList)args).Cast<object>().Take(2)

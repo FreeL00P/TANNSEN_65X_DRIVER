@@ -430,6 +430,8 @@ internal sealed class LightingWindow : Form
     private bool aiMode, detectAiTyping, resumeAiDraft, restoreAfterAi;
     private AiPhase aiPhase;
     private string aiClient;
+    private DateTime aiRetryAfter;
+    private string aiOutputError;
     private readonly Stopwatch musicSilence = new Stopwatch();
     private readonly string musicSettingsPath;
     private MusicSwitchSettings musicSettings;
@@ -478,7 +480,16 @@ internal sealed class LightingWindow : Form
         catch (Exception error) { musicSettings = new MusicSwitchSettings(); musicSettingsError = error.Message; }
         Text = "65X 键盘灯光";
         output = new LivePreviewOutput(preview);
-        output.Failed += error => status.Text = "无法更新实体键盘灯光：" + error.Message;
+        output.Failed += error =>
+        {
+            if (aiMode)
+            {
+                aiOutputError = error.Message;
+                aiRetryAfter = DateTime.UtcNow.AddSeconds(2);
+                status.Text = AiStatusText();
+            }
+            else status.Text = "无法更新实体键盘灯光：" + error.Message;
+        };
         audioPoll.Tick += delegate { SampleAudio(false); };
         appAudioPoll.Tick += async delegate { await PollMusicApps(); };
         aiPoll.Tick += delegate { RefreshAiStatus(); };
@@ -791,6 +802,8 @@ internal sealed class LightingWindow : Form
             aiMode = true;
             aiPhase = AiPhase.Idle;
             aiClient = null;
+            aiOutputError = null;
+            aiRetryAfter = DateTime.MinValue;
             aiPoll.Start();
         }
         else if (!enabled && aiMode)
@@ -798,7 +811,7 @@ internal sealed class LightingWindow : Form
             aiMode = false;
             StopAiMonitor();
             if (ready && restoreAfterAi) await RestoreMusicDefault();
-            else if (ready && !resumeAiDraft) await Run(false);
+            else if (!resumeAiDraft) await Run(false);
         }
         else if (!enabled) return;
 
@@ -825,18 +838,33 @@ internal sealed class LightingWindow : Form
             phase = AiPhase.Typing;
             client = typingClient;
         }
-        if (phase == aiPhase && client == aiClient) return;
-        aiPhase = phase;
-        aiClient = client;
-        preview.SetAiStatus(phase, client);
+        if (phase != aiPhase || client != aiClient)
+        {
+            aiPhase = phase;
+            aiClient = client;
+            preview.SetAiStatus(phase, client);
+            preview.Invalidate();
+            output.Wake();
+        }
+        if (busy || closingPreview) return;
+        EnsureAiOutput(now);
         status.Text = AiStatusText();
-        output.Wake();
+    }
+
+    private void EnsureAiOutput(DateTime now)
+    {
+        if (busy || closingPreview || output.IsActive || now < aiRetryAfter) return;
+        aiOutputError = null;
+        output.Start();
     }
 
     private string AiStatusText()
     {
         string name = AiSignal.DisplayName(aiClient);
-        return "AI 状态灯 · " + (name.Length == 0 ? "" : name + " · ") + AiSignal.DisplayPhase(aiPhase);
+        string state = "AI 状态灯 · " + (name.Length == 0 ? "" : name + " · ") + AiSignal.DisplayPhase(aiPhase);
+        if (aiOutputError != null) return state + " · 键盘发送失败，正在重试";
+        return state + (output.IsActive && output.AcknowledgedAiVersion == preview.AiStateVersion
+            ? " · 键盘已确认" : " · 等待键盘确认");
     }
 
     private void StopAiTyping()
@@ -1022,7 +1050,8 @@ internal sealed class LightingWindow : Form
             colorInfo.Text = AiStatusDialog.LightLegend;
             status.Text = AiStatusText();
             preview.Invalidate();
-            if (ready && !busy) { output.Start(); output.Wake(); }
+            EnsureAiOutput(DateTime.UtcNow);
+            output.Wake();
             return;
         }
         int selection = EffectiveEffect;
