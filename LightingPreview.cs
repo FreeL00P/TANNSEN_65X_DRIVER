@@ -8,6 +8,8 @@ using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
+internal enum EffectCategory { All, Board, Motion, Patterns, Layout, Audio, Custom }
+
 internal sealed class KeyboardPreview : Control
 {
     internal const int Heart = 13, Music = 14, Aurora = 15, Orbit = 16, SpaceLaunch = 17,
@@ -15,7 +17,9 @@ internal sealed class KeyboardPreview : Control
         Chess = 24, Tide = 25, Scanner = 26, Hourglass = 27, Comet = 28, GameKeys = 29, PageBeacon = 30,
         Pendulum = 31, PaperPlane = 32, Runway = 33, ArrowOrbit = 34, TwinTrains = 35, Brackets = 36,
         Countdown = 37, Lightning = 38, Sunrise = 39, Diamond = 40, Gem = 41, BorderChase = 42,
-        PageWaterfall = 43, MusicHeart = 44, MusicRunway = 45, MusicStars = 46;
+        PageWaterfall = 43, MusicHeart = 44, MusicRunway = 45, MusicStars = 46,
+        Lanterns = 47, Snow = 48, Petals = 49, Fireworks = 50, RainbowArch = 51, Corners = 52,
+        Navigation = 53, Lake = 54, Lighthouses = 55, MusicOrbit = 56, MusicLadder = 57, MusicMosaic = 58;
     internal static readonly string[] CreativeNames =
     {
         "一箭穿心", "音乐律动", "极光扫过", "星环公转", "空格起航", "方向键接力",
@@ -23,10 +27,30 @@ internal sealed class KeyboardPreview : Control
         "潮汐往返", "雷达扫描", "沙漏循环", "彗星双尾", "WASD 导航", "翻页信标",
         "钟摆", "纸飞机", "空格跑道", "方向键旋涡", "双轨列车", "括号合拢",
         "数字倒数", "折线闪电", "日出日落", "菱形回声", "宝石追逐", "键盘环游",
-        "翻页瀑布", "音乐心跳", "音乐跑道", "音乐星点"
+        "翻页瀑布", "音乐心跳", "音乐跑道", "音乐星点", "花灯对舞", "落雪", "落樱",
+        "烟花散开", "彩虹桥", "四角接力", "导航岛", "湖光叠浪", "双塔灯语",
+        "音乐光环", "音乐阶梯", "音乐拼图"
     };
     internal static bool IsCreative(int id) { return id >= Heart && id < Heart + CreativeNames.Length; }
-    internal static bool UsesAudio(int id) { return id == Music || id == MusicWings || id == MusicRise || id >= MusicHeart && id <= MusicStars; }
+    internal static bool UsesAudio(int id)
+    {
+        return id == Music || id == MusicWings || id == MusicRise || id >= MusicHeart && id <= MusicStars ||
+            id >= MusicOrbit && id <= MusicMosaic;
+    }
+
+    internal static EffectCategory Category(int id)
+    {
+        if (UsesAudio(id)) return EffectCategory.Audio;
+        switch (id)
+        {
+            case Heart: case Orbit: case Fireflies: case Chess: case Hourglass: case Lanterns:
+            case Snow: case Petals: case Fireworks: case RainbowArch: return EffectCategory.Patterns;
+            case SpaceLaunch: case ArrowCascade: case GameKeys: case PageBeacon: case Runway:
+            case ArrowOrbit: case Brackets: case Countdown: case BorderChase: case PageWaterfall:
+            case Corners: case Navigation: case Lighthouses: return EffectCategory.Layout;
+            default: return EffectCategory.Motion;
+        }
+    }
     private readonly Stopwatch elapsed = Stopwatch.StartNew();
     private readonly Timer frame = new Timer { Interval = 33 };
     private readonly Key[][] rows;
@@ -347,6 +371,83 @@ internal sealed class KeyboardPreview : Control
                 double star = .5 + .5 * Math.Sin(key.LightIndex * 2.399 + t * 2.2);
                 amount = Limit((star + AudioLevel * .9 - 1) * 2.7) * AudioLevel;
                 return Mix(CreativeAccent ?? Color.FromArgb(150, 119, 255), Color.FromArgb(124, 245, 255), star);
+            case Lanterns:
+                double lanternMotion = Math.Sin(t * 1.45);
+                double lanternY = 2 + lanternMotion * .83;
+                double leftLantern = SoftSpot(x - 4.2 - lanternMotion, 1.45) * SoftSpot(row - lanternY, 1.45);
+                double rightLantern = SoftSpot(x - 11.8 + lanternMotion, 1.45) * SoftSpot(row - 4 + lanternY, 1.45);
+                amount = Math.Max(leftLantern, rightLantern);
+                return leftLantern >= rightLantern ? CreativeAccent ?? Color.FromArgb(253, 75, 83) : Color.FromArgb(255, 190, 82);
+            case Snow:
+                int snowColumn = (int)(x / 1.15);
+                double snowY = (t * (.72 + snowColumn % 3 * .16) + snowColumn * 2.37) % 7 - 1;
+                double flake = SoftSpot(row - snowY, .82);
+                amount = flake * (.55 + .45 * Math.Cos(snowColumn * 1.9 + t * 1.15));
+                return CreativeAccent ?? Color.FromArgb(178, 227, 255);
+            case Petals:
+                double petalTime = (t + (int)(x / 2.8) * 1.48) % 4.8;
+                double petalX = Math.Floor(x / 2.8) * 2.8 + 1.4 + Math.Sin(petalTime * 2.8) * .87;
+                amount = SoftSpot(x - petalX, .82) * SoftSpot(row - (petalTime * 1.19 - .6), .88);
+                return Mix(CreativeAccent ?? Color.FromArgb(255, 87, 160), Color.FromArgb(255, 187, 196), petalTime / 4.8);
+            case Fireworks:
+                double burstTime = t % 4.2;
+                double burstX = 8 + 4.5 * Math.Sin(Math.Floor(t / 4.2) * 2.4);
+                double fuse = burstTime < 1.05 ? SoftSpot(x - burstX, .72) * SoftSpot(row - (4 - burstTime * 2.85), .91) : 0;
+                double burstDistance = Math.Sqrt(Math.Pow((x - burstX) / 2, 2) + Math.Pow(row - 1, 2));
+                double burst = burstTime >= 1.05 ? SoftSpot(burstDistance - (burstTime - 1.05) * 2.2, .94) * Limit((4.2 - burstTime) / 3.15) : 0;
+                amount = Math.Max(fuse, burst);
+                return Mix(CreativeAccent ?? Color.FromArgb(255, 174, 75), Color.FromArgb(255, 102, 205), burstTime / 4.2);
+            case RainbowArch:
+                double arch = Math.Sqrt(Math.Pow((x - 8) / 2.25, 2) + Math.Pow(4.15 - row, 2));
+                amount = SoftSpot(arch - 2.86, 1.16) * (.48 + .52 * (.5 + .5 * Math.Cos(x * .48 - t * 3.2)));
+                Color rainbow = Spectrum(x * .38 - t * 1.42);
+                return CreativeAccent.HasValue ? Mix(rainbow, CreativeAccent.Value, .42) : rainbow;
+            case Corners:
+                double cornersPhase = t % 5.6;
+                int quadrant = (int)(cornersPhase / 1.4);
+                double cornerX = quadrant == 0 || quadrant == 3 ? .8 : 15.45;
+                double cornerY = quadrant < 2 ? .1 : 3.9;
+                double spread = .5 + 2.9 * (cornersPhase % 1.4);
+                amount = SoftSpot(Math.Abs(x - cornerX) + Math.Abs(row - cornerY) * 1.9, spread) *
+                    (.86 - .36 * (cornersPhase % 1.4));
+                return CreativeAccent ?? Spectrum(quadrant * 1.55);
+            case Navigation:
+                bool arrowKey = Array.IndexOf(ClockwiseArrows, key.LightIndex) >= 0;
+                bool pageKey = key.LightIndex == 32 || key.LightIndex == 53;
+                double nav = t % 3.2;
+                amount = arrowKey ? .44 + .56 * SoftSpot(nav - 2.15, 1.4)
+                    : pageKey ? .24 + .76 * SoftSpot(nav - (key.LightIndex == 32 ? .53 : 1.28), .78) : 0;
+                return pageKey ? Color.FromArgb(104, 156, 255) : CreativeAccent ?? Color.FromArgb(81, 242, 168);
+            case Lake:
+                double lakeTime = t * 1.8 % 7.1;
+                double leftWater = Math.Abs(x - 3.6) / 2.1 + Math.Abs(row - 2) * .73;
+                double rightWater = Math.Abs(x - 12.4) / 2.1 + Math.Abs(row - 2) * .73;
+                double leftWave = SoftSpot(leftWater - lakeTime, .95);
+                double rightWave = SoftSpot(rightWater - (lakeTime + 3.4) % 7.1, 1.06);
+                amount = Math.Max(leftWave, rightWave * .76);
+                return Mix(CreativeAccent ?? Color.FromArgb(46, 194, 239), Color.FromArgb(71, 244, 187), rightWave);
+            case Lighthouses:
+                double signal = t % 3.9;
+                bool rightTower = (int)(t / 3.9) % 2 == 1;
+                double towerX = rightTower ? 15.65 : .45;
+                double beamX = Math.Abs(x - towerX);
+                double beamY = rightTower ? 1.25 : .4;
+                bool source = rightTower ? key.LightIndex == 32 : key.LightIndex == 0;
+                amount = source ? SoftSpot(signal, 1.55) : SoftSpot(beamX - signal * 5.4, 2.8) *
+                    SoftSpot(row - beamY - beamX * .12, .93) * Limit(1 - signal / 3.9);
+                return source ? Color.FromArgb(255, 230, 174) : CreativeAccent ?? Color.FromArgb(101, 176, 255);
+            case MusicOrbit:
+                double audioRing = 1 + AudioLevel * 2.8;
+                amount = SoftSpot(distance - audioRing, .86) * AudioLevel;
+                return Mix(CreativeAccent ?? Color.FromArgb(101, 215, 255), Color.FromArgb(249, 98, 203), AudioLevel);
+            case MusicLadder:
+                double stair = (x < 8.1 ? x : 16.2 - x) / 2.1 + (4 - row) * .56;
+                amount = Limit((AudioLevel * 6.4 - stair) * 1.4) * AudioLevel;
+                return Mix(CreativeAccent ?? Color.FromArgb(92, 245, 170), Color.FromArgb(255, 165, 80), row / 4.0);
+            case MusicMosaic:
+                double tile = .5 + .5 * Math.Cos(Math.Floor(x / 1.8) * 2.1 + row * 2.8 - t * 1.75);
+                amount = Limit((AudioLevel * 1.27 - tile) * 3.9) * AudioLevel;
+                return Mix(CreativeAccent ?? Color.FromArgb(137, 134, 255), Color.FromArgb(69, 247, 221), tile);
             case 0: amount = .25 + .75 * wave; break;
             case 1: amount = .16 + .8 * wave * wave; break;
             case 2: return shade;
