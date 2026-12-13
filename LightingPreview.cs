@@ -11,7 +11,7 @@ using System.Windows.Forms;
 
 internal enum EffectCategory { All, Board, Flow, Chase, Patterns, Nature, Layout, Audio, Interaction, Custom }
 
-internal sealed class KeyboardPreview : Control
+internal sealed partial class KeyboardPreview : Control
 {
     internal const int Heart = 13, Music = 14, Aurora = 15, Orbit = 16, SpaceLaunch = 17,
         ArrowCascade = 18, Meteor = 19, Rain = 20, Fireflies = 21, MusicWings = 22, MusicRise = 23,
@@ -27,7 +27,7 @@ internal sealed class KeyboardPreview : Control
         MusicTunnel = 76, MusicTiles = 77, MusicEclipse = 78, KeyRipple = 79, TypingTrail = 80, KeyBurst = 81,
         NebulaDrift = 82, Starfield = 83, NeonGradient = 84, RainbowImpact = 85, FingerFireworks = 86,
         FingerLightning = 87, KeyAfterglow = 88, AuroraRipple = 89;
-    internal static readonly string[] CreativeNames =
+    internal static readonly string[] CreativeNames = new[]
     {
         "一箭穿心", "音乐律动", "极光扫过", "星环公转", "空格起航", "方向键接力",
         "流星雨", "雨滴涟漪", "萤火点点", "音乐双翼", "音乐音量柱", "双色棋盘",
@@ -41,13 +41,18 @@ internal sealed class KeyboardPreview : Control
         "翻页传送门", "代码雨", "云海电光", "锦鲤巡游", "旋转风车", "极夜流光",
         "音乐霓虹隧道", "音乐跳格", "音乐日蚀", "按键涟漪", "打字拖尾", "按键星爆",
         "星云漂移", "静夜星空", "霓虹渐层", "彩虹冲击波", "指尖烟花", "指尖闪电", "逐键余辉", "极光叠涟漪"
-    };
+    }.Concat(AdditionalNames()).ToArray();
     internal static bool IsCreative(int id) { return id >= Heart && id < Heart + CreativeNames.Length; }
-    internal static bool IsInteractive(int id) { return id >= KeyRipple && id <= KeyBurst || id >= RainbowImpact && id <= AuroraRipple; }
+    internal static bool IsInteractive(int id)
+    {
+        return id >= KeyRipple && id <= KeyBurst || id >= RainbowImpact && id <= AuroraRipple ||
+            id >= KeyRay && id <= KeyOrbit;
+    }
     internal static bool UsesAudio(int id)
     {
         return id == Music || id == MusicWings || id == MusicRise || id >= MusicHeart && id <= MusicStars ||
-            id >= MusicOrbit && id <= MusicMosaic || id >= MusicTunnel && id <= MusicEclipse;
+            id >= MusicOrbit && id <= MusicMosaic || id >= MusicTunnel && id <= MusicEclipse ||
+            id >= BeatFlash && id <= EdgeMeter;
     }
 
     internal static EffectCategory Category(int id)
@@ -67,7 +72,7 @@ internal sealed class KeyboardPreview : Control
             case SpaceLaunch: case ArrowCascade: case GameKeys: case PageBeacon: case Runway:
             case ArrowOrbit: case Countdown: case BorderChase: case PageWaterfall:
             case Corners: case Navigation: case Lighthouses: case Race: case ArrowBlades: case PagePortal: return EffectCategory.Layout;
-            default: throw new ArgumentOutOfRangeException("id", "创意灯效缺少分类。");
+            default: return AdditionalCategory(id);
         }
     }
     private readonly Stopwatch elapsed = Stopwatch.StartNew();
@@ -93,6 +98,7 @@ internal sealed class KeyboardPreview : Control
     internal Color Tint { get; set; }
     internal Color? CreativeAccent { get; set; }
     internal float AudioLevel;
+    internal float AudioBeat;
     private double AnimationTime { get { return elapsed.Elapsed.TotalSeconds * (.55 + .22 * Speed); } }
 
     private struct Key
@@ -179,6 +185,8 @@ internal sealed class KeyboardPreview : Control
             }
             else if (Effect == KeyAfterglow)
                 strength = distance < .1 ? Limit(1 - age / trail) : 0;
+            else if (Effect >= KeyRay && Effect <= KeyOrbit)
+                strength = AdditionalKeyGlow(dx, dy, distance, age, trail, out tint);
             else
             {
                 double travel = distance;
@@ -304,6 +312,7 @@ internal sealed class KeyboardPreview : Control
     private Color Light(Key key, int row, double t, out double amount)
     {
         double x = key.Start + key.Width / 2;
+        if (Effect >= OceanWave && Effect <= EdgeMeter) return AdditionalLight(key, x, row, t, out amount);
         double distance = Math.Sqrt(Math.Pow((x - 7.7) / 2.2, 2) + Math.Pow(row - 2, 2));
         double wave = .5 + .5 * Math.Cos(x * .58 - t * 3 + row * .48);
         Color shade = Effect == 2 || Effect == 9 || Effect == 12 ? Spectrum(x * .44 + row * .26 - t * 2.2) : Tint;
