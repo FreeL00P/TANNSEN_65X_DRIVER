@@ -427,6 +427,9 @@ internal sealed class LightingWindow : Form
     private AiActivity aiActivity;
     private AiSignalPipe aiPipe;
     private AiTypingMonitor aiTyping;
+    private CodexTurnMonitor codexTurns;
+    private bool detectCodexTurns = true, pollingCodexTurns;
+    private DateTime nextCodexPoll;
     private bool aiMode, detectAiTyping, resumeAiDraft, restoreAfterAi;
     private AiPhase aiPhase;
     private string aiClient;
@@ -492,7 +495,7 @@ internal sealed class LightingWindow : Form
         };
         audioPoll.Tick += delegate { SampleAudio(false); };
         appAudioPoll.Tick += async delegate { await PollMusicApps(); };
-        aiPoll.Tick += delegate { RefreshAiStatus(); };
+        aiPoll.Tick += async delegate { RefreshAiStatus(); await PollCodexTurns(); };
         aiSettingsButton.Click += async delegate { await ConfigureAi(); };
         musicSettingsButton.Click += async delegate { await ConfigureMusicSwitch(); };
         Font = new Font("Microsoft YaHei UI", 10);
@@ -779,10 +782,11 @@ internal sealed class LightingWindow : Form
 
     private async Task ConfigureAi()
     {
-        using (var dialog = new AiStatusDialog(aiMode, detectAiTyping))
+        using (var dialog = new AiStatusDialog(aiMode, detectAiTyping, detectCodexTurns))
         {
             if (dialog.ShowDialog(this) != DialogResult.OK) return;
             detectAiTyping = dialog.DetectTyping;
+            detectCodexTurns = dialog.DetectCodexTurns;
             try { await SwitchAiMode(dialog.EnabledMode); }
             catch (Exception error) { MessageBox.Show(this, error.Message, "AI 状态灯"); }
         }
@@ -817,6 +821,8 @@ internal sealed class LightingWindow : Form
 
         if (aiMode && detectAiTyping && aiTyping == null) aiTyping = new AiTypingMonitor();
         else if (!detectAiTyping) StopAiTyping();
+        if (aiMode && detectCodexTurns && codexTurns == null) codexTurns = new CodexTurnMonitor();
+        else if (!detectCodexTurns) codexTurns = null;
         UpdateMusicMonitor();
         UpdateControls();
         if (aiMode || resumeAiDraft) PreviewDraft();
@@ -851,6 +857,23 @@ internal sealed class LightingWindow : Form
         status.Text = AiStatusText();
     }
 
+    private async Task PollCodexTurns()
+    {
+        var monitor = codexTurns;
+        var now = DateTime.UtcNow;
+        if (monitor == null || pollingCodexTurns || now < nextCodexPoll) return;
+        nextCodexPoll = now.AddMilliseconds(450);
+        pollingCodexTurns = true;
+        try
+        {
+            var signals = await Task.Run(() => monitor.Poll());
+            if (IsDisposed || !ReferenceEquals(monitor, codexTurns) || signals.Length == 0) return;
+            foreach (var signal in signals) aiActivity.Apply(signal, DateTime.UtcNow);
+            RefreshAiStatus();
+        }
+        finally { pollingCodexTurns = false; }
+    }
+
     private void EnsureAiOutput(DateTime now)
     {
         if (busy || closingPreview || output.IsActive || now < aiRetryAfter) return;
@@ -877,6 +900,7 @@ internal sealed class LightingWindow : Form
     private void StopAiMonitor()
     {
         aiPoll.Stop();
+        codexTurns = null;
         StopAiTyping();
         if (aiPipe == null) return;
         aiPipe.Dispose();

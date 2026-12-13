@@ -146,6 +146,7 @@ internal sealed partial class KeyboardPreview
         double radius = Math.Sqrt(u * u + v * v);
         bool letter = key.Name.Length == 1 && key.Name[0] >= 'A' && key.Name[0] <= 'Z';
         bool digit = key.Name.Length == 1 && key.Name[0] >= '0' && key.Name[0] <= '9';
+        bool punctuation = key.Name.Length == 1 && "[];'./".IndexOf(key.Name[0]) >= 0;
         Color identity = aiClient == "zcode" ? Color.DeepPink : aiClient == "gemini" ? Color.DeepSkyBlue : Color.MediumSlateBlue;
         bool badge = key.Name == "Esc" && aiClient == "codex" || key.Name == "PgUp" && aiClient == "zcode" ||
             key.Name == "PgDn" && aiClient == "gemini";
@@ -172,7 +173,7 @@ internal sealed partial class KeyboardPreview
                 return Mix(Color.DarkOrange, Color.Gold, amount);
             case AiPhase.Typing:
                 double sweep = Math.Pow(Wave(x * .81 + row * .97 - t * 6.5), 2);
-                amount = letter ? .32 + .68 * sweep : 0;
+                amount = letter || punctuation ? .32 + .68 * sweep : 0;
                 return Mix(Color.DeepPink, Color.LightPink, sweep);
             case AiPhase.Finished:
                 amount = row == 2 && letter ? .78 + .22 * Limit(1 - t * 2) : 0;

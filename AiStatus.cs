@@ -114,6 +114,11 @@ internal sealed class AiSignal
             return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(value)), 0, 12).Replace("-", "");
     }
 
+    internal static AiSignal FromLocalCodex(string session, AiAction action)
+    {
+        return new AiSignal { Client = "codex", Session = Digest(session), Tool = "", ToolName = "", Action = action };
+    }
+
     internal byte[] Encode() { return Encoding.ASCII.GetBytes(Client + "|" + Session + "|" + Tool + "|" + ToolName + "|" + Action); }
 
     internal static AiSignal Decode(byte[] bytes, int length)
@@ -507,39 +512,42 @@ internal static class AiHookConfig
 
 internal sealed class AiStatusDialog : Form
 {
-    internal const string LightLegend = "数字排思考 · 字母区输入 · A–L 排绿色完成";
+    internal const string LightLegend = "数字排思考 · 字母和符号键输入 · A–L 排绿色完成";
     private readonly Label note = new Label { Dock = DockStyle.Fill, AutoEllipsis = true };
-    private readonly CheckBox enabled, typing;
+    private readonly CheckBox enabled, typing, codexTurns;
     internal bool EnabledMode { get { return enabled.Checked; } }
     internal bool DetectTyping { get { return typing.Checked; } }
+    internal bool DetectCodexTurns { get { return codexTurns.Checked; } }
 
-    internal AiStatusDialog(bool active, bool detectTyping)
+    internal AiStatusDialog(bool active, bool detectTyping, bool detectCodexTurns)
     {
         Text = "AI 状态灯";
         StartPosition = FormStartPosition.CenterParent;
         Font = new Font("Microsoft YaHei UI", 10);
         AutoScaleMode = AutoScaleMode.Font;
-        ClientSize = new Size(548, 365);
-        MinimumSize = new Size(530, 390);
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(16), ColumnCount = 1, RowCount = 8 };
-        foreach (int h in new[] { 32, 34, 44, 44, 44, 39, 48 }) layout.RowStyles.Add(new RowStyle(SizeType.Absolute, h));
+        ClientSize = new Size(548, 394);
+        MinimumSize = new Size(530, 420);
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(16), ColumnCount = 1, RowCount = 9 };
+        foreach (int h in new[] { 32, 34, 34, 44, 44, 44, 39, 48 }) layout.RowStyles.Add(new RowStyle(SizeType.Absolute, h));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         Controls.Add(layout);
         enabled = new CheckBox { Text = "使用 AI 状态灯", Checked = active, AutoSize = true };
         typing = new CheckBox { Text = "检测支持的桌面输入框（只接收变化事件）", Checked = detectTyping, AutoSize = true };
+        codexTurns = new CheckBox { Text = "从本地 Codex 会话识别思考与完成", Checked = detectCodexTurns, AutoSize = true };
         layout.Controls.Add(enabled, 0, 0);
         layout.Controls.Add(typing, 0, 1);
-        AddClient(layout, "codex", "Codex 桌面版 / CLI", 2);
-        AddClient(layout, "zcode", "ZCode 客户端", 3);
-        AddClient(layout, "gemini", "Gemini CLI", 4);
-        layout.Controls.Add(new Label { Dock = DockStyle.Fill, Text = LightLegend }, 0, 5);
+        layout.Controls.Add(codexTurns, 0, 2);
+        AddClient(layout, "codex", "Codex 桌面版 / CLI", 3);
+        AddClient(layout, "zcode", "ZCode 客户端", 4);
+        AddClient(layout, "gemini", "Gemini CLI", 5);
+        layout.Controls.Add(new Label { Dock = DockStyle.Fill, Text = LightLegend }, 0, 6);
         note.Text = "连接后重启客户端。Codex 需在设置 → Hooks 或 /hooks 中信任灯光桥接。";
-        layout.Controls.Add(note, 0, 6);
+        layout.Controls.Add(note, 0, 7);
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft };
         var save = new Button { Text = "应用", AutoSize = true, DialogResult = DialogResult.OK };
         var cancel = new Button { Text = "取消", AutoSize = true, DialogResult = DialogResult.Cancel };
         actions.Controls.AddRange(new Control[] { save, cancel });
-        layout.Controls.Add(actions, 0, 7);
+        layout.Controls.Add(actions, 0, 8);
         AcceptButton = save;
         CancelButton = cancel;
     }
