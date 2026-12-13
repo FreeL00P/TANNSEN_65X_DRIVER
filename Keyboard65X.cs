@@ -174,6 +174,21 @@ internal sealed class Keyboard65X : IDisposable
     internal async Task WriteLiveFrame(byte[] colors)
     {
         if (colors.Length != 436) throw new ArgumentException("65X 灯光帧长度错误。");
+        await WriteColorTable(0xDD, colors, 6).ConfigureAwait(false);
+    }
+
+    internal async Task<byte[]> ApplyStaticFrame(byte[] rgba, byte brightness)
+    {
+        if (rgba.Length != 436) throw new ArgumentException("65X 灯光帧长度错误。");
+        var rgb = new byte[384];
+        for (int index = 0; index < 109; index++)
+            Buffer.BlockCopy(rgba, index * 4, rgb, index * 3, 3);
+        await WriteColorTable(0x0B, rgb, 10).ConfigureAwait(false);
+        return await Set(13, brightness, null, null).ConfigureAwait(false);
+    }
+
+    private async Task WriteColorTable(byte command, byte[] colors, int delay)
+    {
         await Exchange(1).ConfigureAwait(false);
         try
         {
@@ -186,8 +201,8 @@ internal sealed class Keyboard65X : IDisposable
                 packet[6] = (byte)(offset & 255);
                 packet[7] = (byte)(offset >> 8);
                 Buffer.BlockCopy(colors, offset, packet, 9, length);
-                await Exchange(0xDD, packet).ConfigureAwait(false);
-                await Task.Delay(6).ConfigureAwait(false);
+                await Exchange(command, packet).ConfigureAwait(false);
+                await Task.Delay(delay).ConfigureAwait(false);
             }
         }
         finally { Exchange(2).GetAwaiter().GetResult(); }
@@ -236,6 +251,8 @@ internal sealed class Keyboard65X : IDisposable
             Console.WriteLine("Verified mode {0}, brightness {1}, RGB {2:X2}{3:X2}{4:X2}", changed[11], changed[12], changed[17], changed[18], changed[19]);
             changed = await Set(4, testLevel, 4, null).ConfigureAwait(false);
             Console.WriteLine("Verified mode {0} and speed {1}", changed[11], 6 - changed[13]);
+            changed = await Set(13, testLevel, null, null).ConfigureAwait(false);
+            Console.WriteLine("Verified onboard custom static mode {0}. Existing color table left untouched.", changed[11]);
         }
         finally
         {
@@ -250,7 +267,7 @@ internal sealed class Keyboard65X : IDisposable
 
     internal async Task<byte[]> Set(byte? mode, byte brightness, byte? speed, Color? color)
     {
-        if (mode.HasValue && mode.Value >= Modes.Length || speed.HasValue && (speed.Value < 1 || speed.Value > 5))
+        if (mode.HasValue && mode.Value > Modes.Length || speed.HasValue && (speed.Value < 1 || speed.Value > 5))
             throw new ArgumentOutOfRangeException("灯光参数");
         byte[] expected = await Configure(data =>
         {
@@ -322,13 +339,20 @@ internal sealed class LightingWindow : Form
     private readonly Button apply = new Button();
     private readonly Button read = new Button();
     private readonly Button off = new Button();
+    private readonly Button editor = new Button();
     private readonly System.Windows.Forms.Timer audioPoll = new System.Windows.Forms.Timer { Interval = 25 };
     private SystemAudioLevel audio;
     private Color? creativeAccent;
     private Color color;
     private bool ready, busy, colorChanged, speedChanged, closingPreview;
     private int currentMode;
+    private static readonly int BoardStaticIndex = KeyboardPreview.Heart + KeyboardPreview.CreativeNames.Length;
     private bool CreativeSelected { get { return KeyboardPreview.IsCreative(modes.SelectedIndex); } }
+    private bool SoftwareSelected { get { return CreativeSelected || SelectedCustom != null; } }
+    private CustomEffect SelectedCustom { get { return modes.SelectedIndex > BoardStaticIndex ? library.Effects[modes.SelectedIndex - BoardStaticIndex - 1] : null; } }
+    private readonly string libraryPath;
+    private readonly EffectLibrary library;
+    private readonly string libraryError;
     private static readonly string[] ColorNames = { "红", "橙", "黄", "绿", "青", "蓝", "紫", "白" };
     private static readonly Color[] Colors =
     {
@@ -337,8 +361,11 @@ internal sealed class LightingWindow : Form
         Color.FromArgb(162, 102, 255), Color.White
     };
 
-    internal LightingWindow()
+    internal LightingWindow(string storagePath = null)
     {
+        libraryPath = storagePath ?? EffectLibrary.DefaultPath;
+        try { library = EffectLibrary.Load(libraryPath); }
+        catch (Exception error) { library = new EffectLibrary(); libraryError = error.Message; }
         Text = "65X 键盘灯光";
         output = new LivePreviewOutput(preview);
         output.Failed += error => status.Text = "无法更新实体键盘灯光：" + error.Message;
@@ -369,6 +396,8 @@ internal sealed class LightingWindow : Form
         modes.AccessibleName = "灯效";
         modes.Items.AddRange(Keyboard65X.Modes);
         modes.Items.AddRange(KeyboardPreview.CreativeNames.Select(name => "创意 · " + name).ToArray());
+        modes.Items.Add("板载 · 自定义静态");
+        modes.Items.AddRange(library.Effects.Select(effect => "我的 · " + effect.Name).ToArray());
         modes.SelectedIndexChanged += delegate
         {
             creativeAccent = null;
@@ -419,7 +448,8 @@ internal sealed class LightingWindow : Form
         apply.BackColor = Color.FromArgb(23, 94, 77);
         apply.ForeColor = Color.White;
         apply.FlatStyle = FlatStyle.Flat;
-        foreach (Button button in new[] { apply, read, off })
+        editor.Click += async delegate { await OpenEditor(); };
+        foreach (Button button in new[] { apply, read, off, editor })
         {
             button.Size = new Size(118, 34);
             actions.Controls.Add(button);
@@ -429,9 +459,71 @@ internal sealed class LightingWindow : Form
         status.Dock = DockStyle.Fill;
         status.Text = "正在查找键盘…";
         layout.Controls.Add(status, 0, 9);
-        layout.Controls.Add(new Label { Text = "创意灯效由软件实时播放。关闭窗口会恢复板载灯光。", AutoSize = true }, 0, 10);
+        layout.Controls.Add(new Label { Text = "多帧动画由电脑播放。应用静态帧后，退出软件也会保留。", AutoSize = true }, 0, 10);
         UpdateControls();
-        Shown += async delegate { await Run(false); };
+        Shown += async delegate
+        {
+            await Run(false);
+            if (libraryError != null) status.Text = "灯效库读取失败：" + libraryError;
+        };
+    }
+
+    private async Task OpenEditor()
+    {
+        if (busy) return;
+        if (libraryError != null) { MessageBox.Show(this, libraryError, "灯效库读取失败"); return; }
+        bool wasPlaying = output.IsActive;
+        var selected = SelectedCustom;
+        int selectedIndex = modes.SelectedIndex;
+        CustomEffect saved = null;
+        busy = true;
+        UpdateControls();
+        try
+        {
+            StopAudio();
+            await output.Stop();
+            using (var window = new CustomEffectEditor(selected, SaveCustom))
+            {
+                window.ShowDialog(this);
+                saved = window.Saved;
+            }
+            if (saved != null)
+            {
+                int index = library.Effects.FindIndex(effect => effect.Id == saved.Id) + BoardStaticIndex + 1;
+                if (index == modes.Items.Count) modes.Items.Add("我的 · " + saved.Name);
+                else modes.Items[index] = "我的 · " + saved.Name;
+                selectedIndex = index;
+            }
+            modes.SelectedIndex = selectedIndex;
+        }
+        finally
+        {
+            busy = false;
+            UpdateControls();
+            if (saved != null || wasPlaying) { PreviewDraft(); UpdateAudio(); }
+        }
+    }
+
+    private bool SaveCustom(CustomEffect effect)
+    {
+        if (library.Effects.Any(other => other.Id != effect.Id && String.Equals(other.Name, effect.Name, StringComparison.OrdinalIgnoreCase)))
+        {
+            MessageBox.Show(this, "这个名称已存在，请换一个名称。", "保存灯效");
+            return false;
+        }
+        int existing = library.Effects.FindIndex(candidate => candidate.Id == effect.Id);
+        if (existing < 0 && library.Effects.Count >= 128) { MessageBox.Show(this, "灯效库已满。", "保存灯效"); return false; }
+        CustomEffect original = existing < 0 ? null : library.Effects[existing];
+        if (existing < 0) library.Effects.Add(effect);
+        else library.Effects[existing] = effect;
+        try { library.Save(libraryPath); return true; }
+        catch (Exception error)
+        {
+            if (existing < 0) library.Effects.RemoveAt(library.Effects.Count - 1);
+            else library.Effects[existing] = original;
+            MessageBox.Show(this, error.Message, "灯效保存失败");
+            return false;
+        }
     }
 
     private static Control Row(string caption, Control input, Label detail)
@@ -473,11 +565,13 @@ internal sealed class LightingWindow : Form
         preview.Speed = speed.Value;
         preview.Tint = color;
         preview.CreativeAccent = creativeAccent;
+        preview.SetCustom(SelectedCustom, modes.SelectedIndex == BoardStaticIndex ? library.BoardFrame ?? new EffectFrame() : null);
         preview.Invalidate();
         Color? activeColor = CreativeSelected ? creativeAccent : CanColor(modes.SelectedIndex) ? (Color?)color : null;
         int colorIndex = activeColor.HasValue ? Array.FindIndex(Colors, swatch => swatch.ToArgb() == activeColor.Value.ToArgb()) : -1;
         colorInfo.Text = CreativeSelected
             ? (activeColor.HasValue ? "强调色：" + (colorIndex < 0 ? "自定义" : ColorNames[colorIndex] + "色") : "默认配色 · 可选择强调色")
+            : SelectedCustom != null || modes.SelectedIndex == BoardStaticIndex ? "逐键配色，请在编辑器里修改。"
             : activeColor.HasValue ? "当前配色：" + (colorIndex < 0 ? "自定义" : ColorNames[colorIndex] + "色")
             : "当前灯效使用内置配色。选色会将草稿切换到「静态」。";
         for (int index = 0; index < Colors.Length && index < palette.Controls.Count; index++)
@@ -485,12 +579,12 @@ internal sealed class LightingWindow : Form
             var swatch = (Button)palette.Controls[index];
             swatch.FlatAppearance.BorderSize = index == colorIndex ? 3 : 1;
         }
-        if (ready && !busy)
+        if (ready && !busy && (modes.SelectedIndex != BoardStaticIndex || library.BoardFrame != null))
         {
             status.Text = CreativeSelected
                 ? "正在播放 " + KeyboardPreview.CreativeNames[modes.SelectedIndex - KeyboardPreview.Heart]
                     + (KeyboardPreview.UsesAudio(modes.SelectedIndex) ? " · 随系统音量变化" : "")
-                : "正在实体键盘实时预览。点击「应用到键盘」才会保存。";
+                : SelectedCustom != null ? "正在播放 " + SelectedCustom.Name : "正在实体键盘实时预览。点击「应用到键盘」才会保存。";
             output.Start();
         }
     }
@@ -499,13 +593,16 @@ internal sealed class LightingWindow : Form
     {
         bool editable = ready && !busy;
         modes.Enabled = brightness.Enabled = off.Enabled = editable;
-        apply.Visible = !CreativeSelected;
-        apply.Enabled = editable && !CreativeSelected;
+        apply.Text = SoftwareSelected ? "应用静态帧" : "应用到键盘";
+        apply.Enabled = editable;
         int mode = modes.SelectedIndex;
-        speed.Enabled = editable && mode >= 0 && mode != 4 && mode != 6 && mode != 8 && !KeyboardPreview.UsesAudio(mode);
-        palette.Enabled = editable;
-        read.Text = ready ? (CreativeSelected ? "停止创意灯效" : "撤销未应用") : "重新读取";
+        speed.Enabled = editable && mode >= 0 && mode != 4 && mode != 6 && mode != 8 && mode != BoardStaticIndex &&
+            SelectedCustom == null && !KeyboardPreview.UsesAudio(mode);
+        palette.Enabled = editable && SelectedCustom == null && mode != BoardStaticIndex;
+        read.Text = ready ? (SoftwareSelected ? "停止播放" : "撤销未应用") : "重新读取";
         read.Enabled = !busy;
+        editor.Enabled = !busy;
+        editor.Text = SelectedCustom != null ? "编辑自定义" : "自定义编辑器";
     }
 
     private void UpdateAudio()
@@ -529,8 +626,11 @@ internal sealed class LightingWindow : Form
 
     private async Task Run(bool write)
     {
-        if (busy || (write && CreativeSelected)) return;
-        byte? mode = modes.SelectedIndex >= 0 && modes.SelectedIndex != currentMode ? (byte?)modes.SelectedIndex : null;
+        if (busy) return;
+        int selection = modes.SelectedIndex;
+        bool hasFrame = write && (SoftwareSelected || selection == BoardStaticIndex && library.BoardFrame != null);
+        byte[] still = hasFrame ? preview.MakeFrame(true) : null;
+        byte? mode = selection == BoardStaticIndex ? (byte?)13 : selection >= 0 && selection < Keyboard65X.Modes.Length && selection != currentMode ? (byte?)selection : null;
         byte level = (byte)brightness.Value;
         byte? rate = speedChanged && speed.Enabled ? (byte?)speed.Value : null;
         Color? rgb = colorChanged && CanColor(modes.SelectedIndex) ? (Color?)color : null;
@@ -544,10 +644,20 @@ internal sealed class LightingWindow : Form
             byte[] state = await Task.Run(async () =>
             {
                 using (var device = Keyboard65X.Open())
-                    return write ? await device.Set(mode, level, rate, rgb) : await device.Read();
+                    return hasFrame ? await device.ApplyStaticFrame(still, level) : write ? await device.Set(mode, level, rate, rgb) : await device.Read();
             });
+            string cacheError = null;
+            if (hasFrame)
+            {
+                library.BoardFrame = new EffectFrame { Colors = still };
+                if (libraryError == null)
+                {
+                    try { library.Save(libraryPath); }
+                    catch (Exception error) { cacheError = error.Message; }
+                }
+            }
             currentMode = state[11];
-            modes.SelectedIndex = currentMode < Keyboard65X.Modes.Length ? currentMode : -1;
+            modes.SelectedIndex = currentMode == 13 ? BoardStaticIndex : currentMode < Keyboard65X.Modes.Length ? currentMode : -1;
             brightness.Value = state[12];
             brightnessValue.Text = Math.Round(brightness.Value * 100.0 / 255) + "%";
             speed.Value = Math.Min(5, Math.Max(1, 6 - state[13]));
@@ -555,7 +665,11 @@ internal sealed class LightingWindow : Form
             PreviewDraft();
             colorChanged = speedChanged = false;
             ready = true;
-            status.Text = write ? "键盘已确认灯光设置。" : (modes.SelectedIndex < 0 ? "已连接。当前灯效未收录，可保留或选择新灯效。" : "已连接并读取当前灯光设置。");
+            status.Text = cacheError != null ? "已应用到键盘，电脑上的配色副本保存失败。"
+                : hasFrame ? "当前帧已写入板载，退出后继续显示。"
+                : write ? "键盘已确认灯光设置。"
+                : currentMode == 13 && library.BoardFrame == null ? "已读取板载自定义模式，当前配色无法从键盘读回。"
+                : modes.SelectedIndex < 0 ? "已连接。当前灯效未收录，可保留或选择新灯效。" : "已连接并读取当前灯光设置。";
         }
         catch (Exception ex)
         {
@@ -593,6 +707,55 @@ internal sealed class LightingWindow : Form
     private static int Main(string[] args)
     {
 #if DIAGNOSTICS
+        if (args.Length == 1 && args[0] == "--editor-test")
+        {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            string path = Path.GetFullPath(Path.Combine("work", "editor-test-" + Guid.NewGuid().ToString("N") + ".xml"));
+            var library = new EffectLibrary();
+            byte[] before;
+            using (var device = Keyboard65X.Open()) before = device.Read().GetAwaiter().GetResult();
+            try
+            {
+                Exception failure = null;
+                using (var window = new CustomEffectEditor(null, effect =>
+                {
+                    library.Effects.Add(effect);
+                    library.Save(path);
+                    return true;
+                }) { ShowInTaskbar = false, Opacity = 0 })
+                {
+                    window.Shown += async delegate
+                    {
+                        try { await window.Exercise(); }
+                        catch (Exception error) { failure = error; window.Close(); }
+                    };
+                    Application.Run(window);
+                }
+                if (failure != null) throw failure;
+                var reopened = EffectLibrary.Load(path).Effects.Single();
+                if (reopened.Name != "Editor test" || reopened.Frames.Count != 2 ||
+                    reopened.At(0).Colors[98 * 4] != 255 || reopened.At(550).Colors[98 * 4 + 2] != 255 ||
+                    reopened.At(550).DurationMs != 750 || reopened.At(1260) != reopened.Frames[0])
+                    throw new InvalidOperationException("The saved animation could not be reopened with its timing and colors.");
+                using (var home = new LightingWindow(path))
+                {
+                    home.modes.SelectedIndex = BoardStaticIndex + 1;
+                    if (home.SelectedCustom.Id != reopened.Id || home.modes.Text != "我的 · Editor test")
+                        throw new InvalidOperationException("Saved animation missing from the home selector.");
+                }
+                using (var device = Keyboard65X.Open())
+                {
+                    var after = device.Read().GetAwaiter().GetResult();
+                    if (!before.Skip(9).Take(32).SequenceEqual(after.Skip(9).Take(32)))
+                        throw new InvalidOperationException("Editing without applying changed the board settings.");
+                }
+                Console.WriteLine("Hardware editor, frame playback, disk round trip and home dropdown verified.");
+                return 0;
+            }
+            catch (Exception error) { Console.Error.WriteLine(error.GetType().Name + ": " + error.Message); return 1; }
+            finally { if (File.Exists(path)) File.Delete(path); }
+        }
         if (args.Length == 1 && args[0] == "--draft-test")
         {
             Application.EnableVisualStyles();
@@ -629,7 +792,8 @@ internal sealed class LightingWindow : Form
                         {
                             int effect = KeyboardPreview.Heart + index;
                             window.modes.SelectedIndex = effect;
-                            if (window.apply.Enabled || window.read.Text != "停止创意灯效" || window.preview.Effect != effect)
+                            if (!window.apply.Enabled || window.apply.Text != "应用静态帧" ||
+                                window.read.Text != "停止播放" || window.preview.Effect != effect)
                                 throw new InvalidOperationException("Creative effect was not selected from the main window.");
                             for (int retry = 0; window.output.LastSentEffect != effect && retry < 60; retry++) await Task.Delay(30);
                             if (window.output.LastSentEffect != effect) throw new InvalidOperationException(window.status.Text);

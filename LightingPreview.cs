@@ -25,18 +25,22 @@ internal sealed class KeyboardPreview : Control
     private readonly Timer frame = new Timer { Interval = 33 };
     private readonly Key[][] rows;
     private readonly Font keyFont = new Font("Segoe UI", 7.5f);
+    private CustomEffect custom;
+    private EffectFrame singleFrame;
+    internal event Action<int> KeyClicked;
+    internal System.Collections.Generic.IEnumerable<int> LightIndices { get { return rows.SelectMany(row => row.Select(key => key.LightIndex)); } }
     private int effect;
     internal int Effect
     {
         get { return effect; }
-        set { if (effect != value) { effect = value; animationTime = 0; } }
+        set { if (effect != value) { effect = value; elapsed.Restart(); } }
     }
     internal int Speed = 3;
     internal int Brightness = 255;
     internal Color Tint { get; set; }
     internal Color? CreativeAccent { get; set; }
     internal float AudioLevel;
-    private double animationTime;
+    private double AnimationTime { get { return elapsed.Elapsed.TotalSeconds * (.55 + .22 * Speed); } }
 
     private struct Key
     {
@@ -60,13 +64,7 @@ internal sealed class KeyboardPreview : Control
             Row("Shift:2.25 Z X C V B N M , . / Shift:1.75 ↑", 76,78,79,80,81,82,83,84,85,86,87,89,90),
             Row("Ctrl:1.25 Win:1.25 Alt:1.25 Space:6.25 Alt Fn Ctrl ← ↓ →", 95,96,97,98,99,100,103,104,105,106)
         };
-        frame.Tick += delegate
-        {
-            double delta = elapsed.Elapsed.TotalSeconds;
-            elapsed.Restart();
-            animationTime += Math.Min(delta, .1) * (.55 + .22 * Speed);
-            Invalidate();
-        };
+        frame.Tick += delegate { Invalidate(); };
     }
 
     private static Key[] Row(string definition, params int[] lightIndices)
@@ -88,7 +86,7 @@ internal sealed class KeyboardPreview : Control
 
     protected override void OnVisibleChanged(EventArgs e)
     {
-        if (Visible) { elapsed.Restart(); frame.Start(); }
+        if (Visible) frame.Start();
         else frame.Stop();
         base.OnVisibleChanged(e);
     }
@@ -242,15 +240,34 @@ internal sealed class KeyboardPreview : Control
         return shade;
     }
 
-    internal byte[] MakeFrame()
+    internal void SetCustom(CustomEffect animation, EffectFrame still)
     {
-        var frameData = new byte[436];
+        if (animation == custom && still == singleFrame) return;
+        custom = animation;
+        singleFrame = still;
+        elapsed.Restart();
+        Invalidate();
+    }
+
+    internal byte[] MakeFrame(bool fullBrightness = false)
+    {
+        double time = AnimationTime;
+        var selected = singleFrame ?? (custom == null ? null : custom.At(elapsed.Elapsed.TotalMilliseconds));
+        var frameData = selected == null ? new byte[436] : (byte[])selected.Colors.Clone();
+        if (selected != null)
+        {
+            if (fullBrightness) return frameData;
+            for (int offset = 0; offset < frameData.Length; offset += 4)
+            for (int channel = 0; channel < 3; channel++)
+                frameData[offset + channel] = (byte)(frameData[offset + channel] * Brightness / 255);
+            return frameData;
+        }
         for (int row = 0; row < rows.Length; row++)
         foreach (var key in rows[row])
         {
             double amount;
-            var tint = Light(key, row, animationTime, out amount);
-            var rgb = Mix(Color.Black, tint, amount * Brightness / 255.0);
+            var tint = Light(key, row, time, out amount);
+            var rgb = Mix(Color.Black, tint, amount * (fullBrightness ? 1 : Brightness / 255.0));
             int index = key.LightIndex * 4;
             frameData[index] = rgb.R;
             frameData[index + 1] = rgb.G;
@@ -260,12 +277,29 @@ internal sealed class KeyboardPreview : Control
         return frameData;
     }
 
+    private float KeyUnit { get { return Math.Min((ClientSize.Width - 12) / 16.25f, (ClientSize.Height - 10) / 5f); } }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        var clicked = KeyClicked;
+        float unit = KeyUnit;
+        if (clicked == null || e.Button != MouseButtons.Left || unit < 3) return;
+        float x = (e.X - (ClientSize.Width - unit * 16.25f) / 2) / unit;
+        int row = (int)Math.Floor((e.Y - (ClientSize.Height - unit * 5) / 2) / unit);
+        if (row < 0 || row >= rows.Length) return;
+        foreach (var key in rows[row])
+        {
+            if (x >= key.Start && x < key.Start + key.Width) { clicked(key.LightIndex); return; }
+        }
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
         var g = e.Graphics;
         g.Clear(Color.FromArgb(229, 237, 234));
-        float unit = Math.Min((ClientSize.Width - 12) / 16.25f, (ClientSize.Height - 10) / 5f);
+        float unit = KeyUnit;
         if (unit < 3) return;
         g.TranslateTransform((ClientSize.Width - unit * 16.25f) / 2, (ClientSize.Height - unit * 5) / 2);
         g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -273,18 +307,18 @@ internal sealed class KeyboardPreview : Control
         using (var text = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.None })
         {
             var background = Color.FromArgb(29, 45, 46);
+            var colors = MakeFrame();
             for (int row = 0; row < rows.Length; row++)
             foreach (var key in rows[row])
             {
-                double amount;
-                Color light = Light(key, row, animationTime, out amount);
-                var fill = Mix(background, light, amount * Brightness / 255.0);
+                int led = key.LightIndex * 4;
+                var fill = Color.FromArgb(Math.Max(background.R, colors[led]), Math.Max(background.G, colors[led + 1]), Math.Max(background.B, colors[led + 2]));
                 var box = new RectangleF(key.Start * unit + 2, row * unit + 2, key.Width * unit - 4, unit - 4);
                 brush.Color = fill;
                 g.FillRectangle(brush, box);
                 if (unit >= 19)
                 {
-                    brush.Color = fill.GetBrightness() > .55 ? Color.FromArgb(16, 28, 31) : Color.WhiteSmoke;
+                    brush.Color = fill.R * .2126 + fill.G * .7152 + fill.B * .0722 > 136 ? Color.FromArgb(16, 28, 31) : Color.WhiteSmoke;
                     g.DrawString(key.Name, keyFont, brush, box, text);
                 }
             }
@@ -306,6 +340,7 @@ internal sealed class LivePreviewOutput
     internal bool IsActive { get { return !session.IsCompleted; } }
 #if DIAGNOSTICS
     internal int LastSentEffect { get; private set; }
+    internal byte[] LastSentFrame { get; private set; }
 #endif
     internal event Action<Exception> Failed;
 
@@ -353,6 +388,7 @@ internal sealed class LivePreviewOutput
                             await device.WriteLiveFrame(frame);
 #if DIAGNOSTICS
                             LastSentEffect = renderedEffect;
+                            LastSentFrame = frame;
 #endif
                             previous = frame;
                         }
