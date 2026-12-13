@@ -433,6 +433,10 @@ internal sealed class LightingWindow : Form
     private bool aiMode, detectAiTyping, resumeAiDraft, restoreAfterAi;
     private AiPhase aiPhase;
     private string aiClient;
+    private readonly string aiProfilePath;
+    private AiLightProfile aiProfile;
+    private AiStateStyle aiEditorStyle;
+    private AiPhase aiEditorPhase;
     private DateTime aiRetryAfter;
     private string aiOutputError;
     private readonly Stopwatch musicSilence = new Stopwatch();
@@ -475,6 +479,10 @@ internal sealed class LightingWindow : Form
     internal LightingWindow(string storagePath = null)
     {
         libraryPath = storagePath ?? EffectLibrary.DefaultPath;
+        aiProfilePath = Path.ChangeExtension(libraryPath, ".ai.xml");
+        string aiProfileError = null;
+        try { aiProfile = AiLightProfile.Load(aiProfilePath); }
+        catch (Exception error) { aiProfile = AiLightProfile.Defaults.Copy(); aiProfileError = error.Message; }
         try { library = EffectLibrary.Load(libraryPath); }
         catch (Exception error) { library = new EffectLibrary(); libraryError = error.Message; }
         musicSettingsPath = Path.ChangeExtension(libraryPath, ".music.xml");
@@ -674,6 +682,7 @@ internal sealed class LightingWindow : Form
             if (ready && musicSettings.Enabled) await RestoreMusicDefault(false);
             UpdateMusicMonitor();
             if (libraryError != null) status.Text = "灯效库读取失败：" + libraryError;
+            else if (aiProfileError != null) status.Text = "AI 灯效读取失败：" + aiProfileError;
             else if (musicSettingsError != null) status.Text = "音乐自动切换设置读取失败：" + musicSettingsError;
         };
     }
@@ -782,14 +791,34 @@ internal sealed class LightingWindow : Form
 
     private async Task ConfigureAi()
     {
-        using (var dialog = new AiStatusDialog(aiMode, detectAiTyping, detectCodexTurns))
+        bool hadOutput = output.IsActive;
+        using (var dialog = new AiStatusDialog(aiMode, detectAiTyping, detectCodexTurns, aiProfile,
+            aiPhase == AiPhase.Idle ? AiPhase.Thinking : aiPhase))
         {
-            if (dialog.ShowDialog(this) != DialogResult.OK) return;
-            detectAiTyping = dialog.DetectTyping;
-            detectCodexTurns = dialog.DetectCodexTurns;
-            try { await SwitchAiMode(dialog.EnabledMode); }
+            dialog.HardwarePreview += async (phase, style) => await ShowAiEditorPreview(phase, style, hadOutput);
+            var result = dialog.ShowDialog(this);
+            await ShowAiEditorPreview(AiPhase.Idle, null, hadOutput);
+            if (result != DialogResult.OK) return;
+            try
+            {
+                dialog.Draft.Save(aiProfilePath);
+                aiProfile = dialog.Draft;
+                detectAiTyping = dialog.DetectTyping;
+                detectCodexTurns = dialog.DetectCodexTurns;
+                await SwitchAiMode(dialog.EnabledMode);
+            }
             catch (Exception error) { MessageBox.Show(this, error.Message, "AI 状态灯"); }
         }
+    }
+
+    private async Task ShowAiEditorPreview(AiPhase phase, AiStateStyle style, bool hadOutput)
+    {
+        bool wasPreviewing = aiEditorStyle != null;
+        aiEditorStyle = style;
+        aiEditorPhase = phase;
+        if (style == null && !wasPreviewing) return;
+        if (style == null && !aiMode && !hadOutput) await output.Stop();
+        if (!IsDisposed) PreviewDraft(aiEditorStyle != null || aiMode || hadOutput);
     }
 
     private async Task SwitchAiMode(bool enabled)
@@ -848,9 +877,12 @@ internal sealed class LightingWindow : Form
         {
             aiPhase = phase;
             aiClient = client;
-            preview.SetAiStatus(phase, client);
-            preview.Invalidate();
-            output.Wake();
+            if (aiEditorStyle == null)
+            {
+                preview.SetAiStatus(phase, client, aiProfile.For(phase));
+                preview.Invalidate();
+                output.Wake();
+            }
         }
         if (busy || closingPreview) return;
         EnsureAiOutput(now);
@@ -884,7 +916,9 @@ internal sealed class LightingWindow : Form
     private string AiStatusText()
     {
         string name = AiSignal.DisplayName(aiClient);
-        string state = "AI 状态灯 · " + (name.Length == 0 ? "" : name + " · ") + AiSignal.DisplayPhase(aiPhase);
+        string state = aiEditorStyle == null
+            ? "AI 状态灯 · " + (name.Length == 0 ? "" : name + " · ") + AiSignal.DisplayPhase(aiPhase)
+            : "AI 灯效预览 · " + (aiEditorPhase == AiPhase.Idle ? "空闲" : AiSignal.DisplayPhase(aiEditorPhase));
         if (aiOutputError != null) return state + " · 键盘发送失败，正在重试";
         return state + (output.IsActive && output.AcknowledgedAiVersion == preview.AiStateVersion
             ? " · 键盘已确认" : " · 等待键盘确认");
@@ -924,7 +958,7 @@ internal sealed class LightingWindow : Form
 
     private async Task PollMusicApps()
     {
-        if (aiMode || autoMusicPending || busy || !ready || closingPreview || editingMusicSettings) return;
+        if (aiMode || aiEditorStyle != null || autoMusicPending || busy || !ready || closingPreview || editingMusicSettings) return;
         var settings = musicSettings;
         autoMusicPending = true;
         try
@@ -933,7 +967,7 @@ internal sealed class LightingWindow : Form
             float peak;
             try { peak = await Task.Run(() => AppAudioMeter.Sample(apps)); }
             catch (COMException) { peak = 0; }
-            if (IsDisposed || aiMode || busy || closingPreview || editingMusicSettings || !ReferenceEquals(settings, musicSettings)) return;
+            if (IsDisposed || aiMode || aiEditorStyle != null || busy || closingPreview || editingMusicSettings || !ReferenceEquals(settings, musicSettings)) return;
             await UpdateMusicPlayback(peak);
         }
         finally { autoMusicPending = false; }
@@ -1063,19 +1097,19 @@ internal sealed class LightingWindow : Form
         PreviewDraft();
     }
 
-    private void PreviewDraft()
+    private void PreviewDraft(bool allowOutput = true)
     {
-        if (aiMode)
+        if (aiMode || aiEditorStyle != null)
         {
             preview.Effect = KeyboardPreview.AiStatusEffect;
             preview.SetCustom(null, null);
-            preview.SetAiStatus(aiPhase, aiClient);
+            preview.SetAiStatus(aiEditorStyle != null ? aiEditorPhase : aiPhase,
+                aiEditorStyle == null ? aiClient : null, aiEditorStyle ?? aiProfile.For(aiPhase));
             preview.Brightness = brightness.Value == 0 ? 180 : brightness.Value;
             colorInfo.Text = AiStatusDialog.LightLegend;
             status.Text = AiStatusText();
             preview.Invalidate();
-            EnsureAiOutput(DateTime.UtcNow);
-            output.Wake();
+            if (allowOutput) { EnsureAiOutput(DateTime.UtcNow); output.Wake(); }
             return;
         }
         int selection = EffectiveEffect;
@@ -1102,7 +1136,7 @@ internal sealed class LightingWindow : Form
             var swatch = (Button)palette.Controls[index];
             swatch.FlatAppearance.BorderSize = index == colorIndex ? 3 : 1;
         }
-        if (ready && !busy && selection >= 0 && (selection != BoardStaticIndex || library.BoardFrame != null))
+        if (allowOutput && ready && !busy && selection >= 0 && (selection != BoardStaticIndex || library.BoardFrame != null))
         {
             status.Text = autoMusicActive ? "音乐自动切换 · " + KeyboardPreview.CreativeNames[selection - KeyboardPreview.Heart] :
                 CreativeSelected

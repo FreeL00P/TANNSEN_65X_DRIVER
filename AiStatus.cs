@@ -510,27 +510,38 @@ internal static class AiHookConfig
     }
 }
 
-internal sealed class AiStatusDialog : Form
+internal sealed partial class AiStatusDialog : Form
 {
-    internal const string LightLegend = "数字排思考 · 字母和符号键输入 · A–L 排绿色完成";
+    internal const string LightLegend = "在「AI 状态灯」中编辑各状态的动画、颜色和亮区。";
     private readonly Label note = new Label { Dock = DockStyle.Fill, AutoEllipsis = true };
     private readonly CheckBox enabled, typing, codexTurns;
     internal bool EnabledMode { get { return enabled.Checked; } }
     internal bool DetectTyping { get { return typing.Checked; } }
     internal bool DetectCodexTurns { get { return codexTurns.Checked; } }
 
-    internal AiStatusDialog(bool active, bool detectTyping, bool detectCodexTurns)
+    internal AiStatusDialog(bool active, bool detectTyping, bool detectCodexTurns, AiLightProfile profile, AiPhase currentPhase)
     {
         Text = "AI 状态灯";
         StartPosition = FormStartPosition.CenterParent;
         Font = new Font("Microsoft YaHei UI", 10);
         AutoScaleMode = AutoScaleMode.Font;
-        ClientSize = new Size(548, 394);
-        MinimumSize = new Size(530, 420);
+        ClientSize = new Size(670, 585);
+        MinimumSize = new Size(650, 590);
+        Draft = profile.Copy();
+        var shell = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(14), ColumnCount = 1, RowCount = 2 };
+        shell.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
+        Controls.Add(shell);
+        var tabs = new TabControl { Dock = DockStyle.Fill };
+        var effects = new TabPage("灯效编辑");
+        var connections = new TabPage("客户端连接");
+        tabs.TabPages.AddRange(new[] { effects, connections });
+        shell.Controls.Add(tabs, 0, 0);
+        effects.Controls.Add(BuildEffectsPage(currentPhase));
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(16), ColumnCount = 1, RowCount = 9 };
         foreach (int h in new[] { 32, 34, 34, 44, 44, 44, 39, 48 }) layout.RowStyles.Add(new RowStyle(SizeType.Absolute, h));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        Controls.Add(layout);
+        connections.Controls.Add(layout);
         enabled = new CheckBox { Text = "使用 AI 状态灯", Checked = active, AutoSize = true };
         typing = new CheckBox { Text = "检测支持的桌面输入框（只接收变化事件）", Checked = detectTyping, AutoSize = true };
         codexTurns = new CheckBox { Text = "从本地 Codex 会话识别思考与完成", Checked = detectCodexTurns, AutoSize = true };
@@ -547,7 +558,12 @@ internal sealed class AiStatusDialog : Form
         var save = new Button { Text = "应用", AutoSize = true, DialogResult = DialogResult.OK };
         var cancel = new Button { Text = "取消", AutoSize = true, DialogResult = DialogResult.Cancel };
         actions.Controls.AddRange(new Control[] { save, cancel });
-        layout.Controls.Add(actions, 0, 8);
+        shell.Controls.Add(actions, 0, 1);
+        tabs.SelectedIndexChanged += delegate
+        {
+            editingEffects = tabs.SelectedTab == effects;
+            UpdateEffectPreview();
+        };
         AcceptButton = save;
         CancelButton = cancel;
     }

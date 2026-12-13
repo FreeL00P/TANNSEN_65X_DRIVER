@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Diagnostics;
 using System.Drawing;
+using System.Linq;
 
 internal sealed partial class KeyboardPreview
 {
@@ -13,6 +14,7 @@ internal sealed partial class KeyboardPreview
     private readonly Stopwatch aiClock = Stopwatch.StartNew();
     private AiPhase aiPhase;
     private string aiClient;
+    private AiStateStyle aiStyle;
     internal int AiStateVersion { get; private set; }
 
     private static string[] MusicShowNames()
@@ -31,11 +33,12 @@ internal sealed partial class KeyboardPreview
 
     internal void ClearBeat() { beatClock.Reset(); }
 
-    internal void SetAiStatus(AiPhase phase, string client)
+    internal void SetAiStatus(AiPhase phase, string client, AiStateStyle style = null)
     {
-        if (aiPhase == phase && aiClient == client) return;
+        if (aiPhase == phase && aiClient == client && ReferenceEquals(aiStyle, style)) return;
         aiPhase = phase;
         aiClient = client;
+        aiStyle = style;
         AiStateVersion++;
         aiClock.Restart();
     }
@@ -141,46 +144,55 @@ internal sealed partial class KeyboardPreview
 
     private Color AiStatusLight(Key key, double x, int row, out double amount)
     {
-        double t = aiClock.Elapsed.TotalSeconds;
-        double u = (x - 8) / 3.6, v = (row - 2) / 1.23;
-        double radius = Math.Sqrt(u * u + v * v);
-        bool letter = key.Name.Length == 1 && key.Name[0] >= 'A' && key.Name[0] <= 'Z';
-        bool digit = key.Name.Length == 1 && key.Name[0] >= '0' && key.Name[0] <= '9';
-        bool punctuation = key.Name.Length == 1 && "[];'./".IndexOf(key.Name[0]) >= 0;
-        Color identity = aiClient == "zcode" ? Color.DeepPink : aiClient == "gemini" ? Color.DeepSkyBlue : Color.MediumSlateBlue;
-        bool badge = key.Name == "Esc" && aiClient == "codex" || key.Name == "PgUp" && aiClient == "zcode" ||
-            key.Name == "PgDn" && aiClient == "gemini";
-        if (badge && (aiPhase == AiPhase.Idle || aiPhase == AiPhase.Running || aiPhase == AiPhase.Waiting))
+        var style = aiStyle ?? AiLightProfile.Defaults.For(aiPhase);
+        if (!MatchesAiZone(style, key, row))
         {
-            amount = .75;
-            return identity;
+            amount = 0;
+            return Color.Black;
         }
-        switch (aiPhase)
+        double t = aiClock.Elapsed.TotalSeconds * style.Speed / 4.0;
+        double strength = 1;
+        Color tint = Color.FromArgb(style.ColorArgb);
+        switch ((AiLightPattern)style.Pattern)
         {
-            case AiPhase.Thinking:
-                double cursor = 1.5 + 9 * (1 - Math.Abs(2 * Cycle(t * .58) - 1));
-                double scan = SoftSpot(x - cursor, 3.0);
-                amount = digit ? .28 + .72 * scan : 0;
-                return Mix(Color.MediumSlateBlue, Color.LightSkyBlue, scan);
-            case AiPhase.Running:
-                double belt = SoftSpot(v - .47 * Math.Sin(x * .50 - t * 5), .58);
-                amount = belt * (.33 + .65 * Math.Pow(Wave(x * 1.42 - t * 9), 3)) +
-                    .39 * SoftSpot(x - 16 * Cycle(t * .82), 1.76);
-                return Mix(Color.Teal, Color.Aqua, belt);
-            case AiPhase.Waiting:
-                bool arrows = key.Name == "Enter" || key.Name == "↑" || key.Name == "↓" || key.Name == "←" || key.Name == "→";
-                amount = arrows ? .47 + .53 * Wave(t * 4.4) : .34 * SoftSpot(radius - (1.1 + Cycle(t * .48) * 1.87), .50);
-                return Mix(Color.DarkOrange, Color.Gold, amount);
-            case AiPhase.Typing:
-                double sweep = Math.Pow(Wave(x * .81 + row * .97 - t * 6.5), 2);
-                amount = letter || punctuation ? .32 + .68 * sweep : 0;
-                return Mix(Color.DeepPink, Color.LightPink, sweep);
-            case AiPhase.Finished:
-                amount = row == 2 && letter ? .78 + .22 * Limit(1 - t * 2) : 0;
-                return Color.LimeGreen;
-            default:
-                amount = key.LightIndex == 98 ? .15 + .13 * Wave(t * 1.6) : 0;
-                return Color.SlateBlue;
+            case AiLightPattern.Sweep:
+            case AiLightPattern.ColorSweep:
+                double cursor = .5 + 15 * (1 - Math.Abs(2 * Cycle(t * .67) - 1));
+                double scan = SoftSpot(x - cursor, 3.3);
+                strength = .34 + .66 * scan;
+                if (style.Pattern == (int)AiLightPattern.ColorSweep)
+                    tint = Mix(tint, Spectrum(x * .36 - t * 3.25), .70);
+                break;
+            case AiLightPattern.Pulse:
+                strength = .28 + .72 * Wave(t * 3.7);
+                break;
+            case AiLightPattern.Wave:
+                strength = .30 + .70 * Math.Pow(Wave(x * .81 + row * .97 - t * 4.8), 2);
+                break;
         }
+        amount = strength * style.Brightness / 100;
+        return tint;
+    }
+
+    private static bool MatchesAiZone(AiStateStyle style, Key key, int row)
+    {
+        switch ((AiLightZone)style.Zone)
+        {
+            case AiLightZone.TopRow: return row == 0;
+            case AiLightZone.HomeRow: return row == 2;
+            case AiLightZone.TypingArea:
+                return key.Name.Length == 1 && (key.Name[0] >= 'A' && key.Name[0] <= 'Z' || "[];'./".IndexOf(key.Name[0]) >= 0);
+            case AiLightZone.EnterAndArrows:
+                return key.Name == "Enter" || key.Name.Length == 1 && "↑↓←→".IndexOf(key.Name[0]) >= 0;
+            case AiLightZone.Space: return key.Name == "Space";
+            case AiLightZone.Custom: return Array.IndexOf(style.Keys, key.LightIndex) >= 0;
+            default: return true;
+        }
+    }
+
+    internal int[] AiZoneLedIndices(AiStateStyle style)
+    {
+        return rows.SelectMany((keys, row) => keys.Where(key => MatchesAiZone(style, key, row))
+            .Select(key => key.LightIndex)).ToArray();
     }
 }

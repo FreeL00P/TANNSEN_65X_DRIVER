@@ -10,7 +10,7 @@ if not exist "%compiler%" (
 
 pushd "%~dp0" || exit /b 1
 if not exist dist mkdir dist
-"%compiler%" /nologo /optimize+ /codepage:65001 /target:winexe /out:dist\65XLighting.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:"%framework%\WPF\UIAutomationClient.dll" /r:"%framework%\WPF\UIAutomationTypes.dll" Keyboard65X.cs LightingPreview.cs CustomEffects.cs KeyboardInput.cs MusicSwitch.cs ShowEffects.cs MusicShows.cs AiStatus.cs AiTypingMonitor.cs CodexTurnMonitor.cs
+"%compiler%" /nologo /optimize+ /codepage:65001 /target:winexe /out:dist\65XLighting.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:"%framework%\WPF\UIAutomationClient.dll" /r:"%framework%\WPF\UIAutomationTypes.dll" Keyboard65X.cs LightingPreview.cs CustomEffects.cs KeyboardInput.cs MusicSwitch.cs ShowEffects.cs MusicShows.cs AiStatus.cs AiTypingMonitor.cs CodexTurnMonitor.cs AiLightProfiles.cs AiLightEditor.cs
 set "buildResult=%errorlevel%"
 popd
 if "%buildResult%"=="0" echo Built dist\65XLighting.exe
