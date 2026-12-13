@@ -12,8 +12,15 @@ internal sealed class CodexTurnMonitor
     private readonly string sessionRoot;
     private readonly DateTime started;
     private readonly Dictionary<string, long> offsets = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> waitingForChoice = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     private static readonly Regex EventHeader = new Regex(
-        @"^\s*\{\s*""timestamp""\s*:\s*""(?<time>[^""]+)""\s*,\s*(?:""ordinal""\s*:\s*\d+\s*,\s*)?""type""\s*:\s*""event_msg""\s*,\s*""payload""\s*:\s*\{\s*""type""\s*:\s*""(?<event>task_started|task_complete|turn_started|turn_complete|turn_aborted)""",
+        @"^\s*\{\s*""timestamp""\s*:\s*""(?<time>[^""]+)""\s*,\s*(?:""ordinal""\s*:\s*\d+\s*,\s*)?""type""\s*:\s*""(?<outer>event_msg|response_item)""\s*,\s*""payload""\s*:\s*\{\s*""type""\s*:\s*""(?<event>task_started|task_complete|turn_started|turn_complete|turn_aborted|function_call|item_completed)""",
+        RegexOptions.CultureInvariant);
+    private static readonly Regex ChoiceTool = new Regex(
+        @"\G\s*,\s*(?:""(?:status|id|namespace)""\s*:\s*(?:""[^""]*""|null)\s*,\s*)*""name""\s*:\s*""(?:[A-Za-z0-9_.]+__)?request_user_input_async""",
+        RegexOptions.CultureInvariant);
+    private static readonly Regex ChoiceReply = new Regex(
+        @"\G\s*,\s*(?:""(?:thread_id|turn_id)""\s*:\s*""[^""]*""\s*,\s*)*""item""\s*:\s*\{\s*""type""\s*:\s*""UserMessage""",
         RegexOptions.CultureInvariant);
 
     internal CodexTurnMonitor(string path = null)
@@ -89,15 +96,35 @@ internal sealed class CodexTurnMonitor
 
     private void CollectHeader(string header, string session, List<KeyValuePair<DateTime, AiSignal>> events)
     {
-        if (header.IndexOf("event_msg", StringComparison.Ordinal) < 0) return;
+        if (header.IndexOf("event_msg", StringComparison.Ordinal) < 0 &&
+            header.IndexOf("request_user_input_async", StringComparison.Ordinal) < 0) return;
         var match = EventHeader.Match(header);
         if (!match.Success) return;
         DateTime time;
         if (!DateTime.TryParse(match.Groups["time"].Value, CultureInfo.InvariantCulture,
             DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out time) || time < started) return;
         string name = match.Groups["event"].Value;
-        AiAction action = name == "task_started" || name == "turn_started" ? AiAction.Think :
-            name == "turn_aborted" ? AiAction.Cancel : AiAction.Finish;
+        bool isLocalEvent = match.Groups["outer"].Value == "event_msg";
+        AiAction action;
+        if (!isLocalEvent)
+        {
+            if (name != "function_call" || !ChoiceTool.IsMatch(header, match.Length)) return;
+            if (!waitingForChoice.Add(session)) return;
+            action = AiAction.WaitForChoice;
+        }
+        else if (name == "item_completed")
+        {
+            if (!waitingForChoice.Contains(session) || !ChoiceReply.IsMatch(header, match.Length) ||
+                header.IndexOf("<send_user_message_question_reply>", StringComparison.Ordinal) < 0) return;
+            waitingForChoice.Remove(session);
+            action = AiAction.ChoiceResolved;
+        }
+        else
+        {
+            waitingForChoice.Remove(session);
+            action = name == "task_started" || name == "turn_started" ? AiAction.Think :
+                name == "turn_aborted" ? AiAction.Cancel : AiAction.Finish;
+        }
         events.Add(new KeyValuePair<DateTime, AiSignal>(time, AiSignal.FromLocalCodex(session, action)));
     }
 }

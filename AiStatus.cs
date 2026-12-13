@@ -15,7 +15,7 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 internal enum AiPhase { Idle, Thinking, Running, Waiting, Typing, Finished }
-internal enum AiAction { Think, StartTool, EndTool, Wait, Finish, Cancel, Close }
+internal enum AiAction { Think, StartTool, EndTool, Wait, Finish, Cancel, Close, WaitForChoice, ChoiceResolved }
 
 internal sealed class AiSignal
 {
@@ -247,6 +247,7 @@ internal sealed class AiActivity
         internal DateTime Updated;
         internal AiPhase Phase;
         internal string PendingTool;
+        internal bool ChoicePending;
     }
 
     private readonly Dictionary<string, SessionState> sessions = new Dictionary<string, SessionState>(StringComparer.Ordinal);
@@ -290,7 +291,17 @@ internal sealed class AiActivity
                 state.PendingTool = signal.ToolName.Length == 0 ? "" : signal.Tool;
                 state.Phase = AiPhase.Waiting;
                 break;
+            case AiAction.WaitForChoice:
+                state.ChoicePending = true;
+                if (state.Phase == AiPhase.Idle || state.Phase == AiPhase.Finished) state.Phase = AiPhase.Thinking;
+                break;
+            case AiAction.ChoiceResolved:
+                state.ChoicePending = false;
+                state.PendingTool = null;
+                state.Phase = state.Tools.Count == 0 ? AiPhase.Thinking : AiPhase.Running;
+                break;
             case AiAction.Finish:
+                state.ChoicePending = false;
                 state.PendingTool = null;
                 state.Tools.Clear();
                 state.Phase = AiPhase.Finished;
@@ -309,10 +320,12 @@ internal sealed class AiActivity
         var expired = sessions.Where(item => (now - item.Value.Updated).TotalSeconds >
             (item.Value.Phase == AiPhase.Finished ? 4.5 : 3600)).Select(item => item.Key).ToArray();
         foreach (var key in expired) sessions.Remove(key);
-        var state = sessions.Values.OrderByDescending(item => Priority(item.Phase)).ThenByDescending(item => item.Updated).FirstOrDefault();
+        var state = sessions.Values.OrderByDescending(item => Priority(DisplayPhase(item))).ThenByDescending(item => item.Updated).FirstOrDefault();
         client = state == null ? null : state.Client;
-        return state == null ? AiPhase.Idle : state.Phase;
+        return state == null ? AiPhase.Idle : DisplayPhase(state);
     }
+
+    private static AiPhase DisplayPhase(SessionState state) { return state.ChoicePending ? AiPhase.Waiting : state.Phase; }
 
     private static int Priority(AiPhase phase)
     {
