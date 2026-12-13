@@ -506,6 +506,7 @@ internal static class AiHookConfig
 
 internal sealed class AiStatusDialog : Form
 {
+    internal const string LightLegend = "数字排思考 · 字母区输入 · A–L 排绿色完成";
     private readonly Label note = new Label { Dock = DockStyle.Fill, AutoEllipsis = true };
     private readonly CheckBox enabled, typing;
     internal bool EnabledMode { get { return enabled.Checked; } }
@@ -530,7 +531,7 @@ internal sealed class AiStatusDialog : Form
         AddClient(layout, "codex", "Codex 桌面版 / CLI", 2);
         AddClient(layout, "zcode", "ZCode 客户端", 3);
         AddClient(layout, "gemini", "Gemini CLI", 4);
-        layout.Controls.Add(new Label { Dock = DockStyle.Fill, Text = "蓝紫思考 · 青色执行 · 金色等待 · 粉色输入 · 绿色完成" }, 0, 5);
+        layout.Controls.Add(new Label { Dock = DockStyle.Fill, Text = LightLegend }, 0, 5);
         note.Text = "连接后重启客户端。Codex 需在设置 → Hooks 或 /hooks 中信任灯光桥接。";
         layout.Controls.Add(note, 0, 6);
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft };

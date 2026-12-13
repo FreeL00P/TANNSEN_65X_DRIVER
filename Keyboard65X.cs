@@ -1019,7 +1019,7 @@ internal sealed class LightingWindow : Form
             preview.SetCustom(null, null);
             preview.SetAiStatus(aiPhase, aiClient);
             preview.Brightness = brightness.Value == 0 ? 180 : brightness.Value;
-            colorInfo.Text = "蓝紫思考 · 青色执行 · 金色等待 · 粉色输入 · 绿色完成";
+            colorInfo.Text = AiStatusDialog.LightLegend;
             status.Text = AiStatusText();
             preview.Invalidate();
             if (ready && !busy) { output.Start(); output.Wake(); }

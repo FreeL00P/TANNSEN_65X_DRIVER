@@ -142,16 +142,23 @@ internal sealed partial class KeyboardPreview
         double t = aiClock.Elapsed.TotalSeconds;
         double u = (x - 8) / 3.6, v = (row - 2) / 1.23;
         double radius = Math.Sqrt(u * u + v * v);
+        bool letter = key.Name.Length == 1 && key.Name[0] >= 'A' && key.Name[0] <= 'Z';
+        bool digit = key.Name.Length == 1 && key.Name[0] >= '0' && key.Name[0] <= '9';
         Color identity = aiClient == "zcode" ? Color.DeepPink : aiClient == "gemini" ? Color.DeepSkyBlue : Color.MediumSlateBlue;
         bool badge = key.Name == "Esc" && aiClient == "codex" || key.Name == "PgUp" && aiClient == "zcode" ||
             key.Name == "PgDn" && aiClient == "gemini";
-        if (badge) { amount = .75; return identity; }
+        if (badge && (aiPhase == AiPhase.Idle || aiPhase == AiPhase.Running || aiPhase == AiPhase.Waiting))
+        {
+            amount = .75;
+            return identity;
+        }
         switch (aiPhase)
         {
             case AiPhase.Thinking:
-                double orbit = SoftSpot(radius - (1.35 + .20 * Math.Sin(t * 1.8)), .69);
-                amount = .12 * SoftSpot(radius, 1.8) + orbit * (.22 + .67 * Wave(Math.Atan2(v, u) * 2 - t * 4));
-                return Mix(Color.Indigo, Color.DeepSkyBlue, Wave(x * .48 - t));
+                double cursor = 1.5 + 9 * (1 - Math.Abs(2 * Cycle(t * .58) - 1));
+                double scan = SoftSpot(x - cursor, 3.0);
+                amount = digit ? .28 + .72 * scan : 0;
+                return Mix(Color.MediumSlateBlue, Color.LightSkyBlue, scan);
             case AiPhase.Running:
                 double belt = SoftSpot(v - .47 * Math.Sin(x * .50 - t * 5), .58);
                 amount = belt * (.33 + .65 * Math.Pow(Wave(x * 1.42 - t * 9), 3)) +
@@ -162,16 +169,12 @@ internal sealed partial class KeyboardPreview
                 amount = arrows ? .47 + .53 * Wave(t * 4.4) : .34 * SoftSpot(radius - (1.1 + Cycle(t * .48) * 1.87), .50);
                 return Mix(Color.DarkOrange, Color.Gold, amount);
             case AiPhase.Typing:
-                double cursor = 16 * Cycle(t * .75);
-                double caret = SoftSpot(x - cursor, 1.72) * SoftSpot(row - 3.2, 1.8);
-                amount = Math.Max(caret, key.LightIndex == 98 ? .33 + .43 * Wave(t * 5) : 0);
-                return Mix(Color.Magenta, Color.LightPink, caret);
+                double sweep = Math.Pow(Wave(x * .81 + row * .97 - t * 6.5), 2);
+                amount = letter ? .32 + .68 * sweep : 0;
+                return Mix(Color.DeepPink, Color.LightPink, sweep);
             case AiPhase.Finished:
-                double ring = SoftSpot(radius - 4.5 * Math.Min(1, t), .69) * Limit(1 - t * .52);
-                bool tick = row == 1 && x > 9.8 && x < 11.4 || row == 2 && x > 8.5 && x < 10.6 ||
-                    row == 3 && x > 5.2 && x < 9.6 || row == 4 && x > 6.9 && x < 8.6;
-                amount = Math.Max(ring, tick ? (.55 + .45 * Wave(t * 3.0)) * Limit((4.5 - t) / 2) : 0);
-                return Mix(Color.SpringGreen, Color.LightYellow, ring);
+                amount = row == 2 && letter ? .78 + .22 * Limit(1 - t * 2) : 0;
+                return Color.LimeGreen;
             default:
                 amount = key.LightIndex == 98 ? .15 + .13 * Wave(t * 1.6) : 0;
                 return Color.SlateBlue;
