@@ -41,7 +41,7 @@ internal sealed partial class KeyboardPreview : Control
         "翻页传送门", "代码雨", "云海电光", "锦鲤巡游", "旋转风车", "极夜流光",
         "音乐霓虹隧道", "音乐跳格", "音乐日蚀", "按键涟漪", "打字拖尾", "按键星爆",
         "星云漂移", "静夜星空", "霓虹渐层", "彩虹冲击波", "指尖烟花", "指尖闪电", "逐键余辉", "极光叠涟漪"
-    }.Concat(AdditionalNames()).ToArray();
+    }.Concat(AdditionalNames()).Concat(MusicShowNames()).ToArray();
     internal static bool IsCreative(int id) { return id >= Heart && id < Heart + CreativeNames.Length; }
     internal static bool IsInteractive(int id)
     {
@@ -52,7 +52,7 @@ internal sealed partial class KeyboardPreview : Control
     {
         return id == Music || id == MusicWings || id == MusicRise || id >= MusicHeart && id <= MusicStars ||
             id >= MusicOrbit && id <= MusicMosaic || id >= MusicTunnel && id <= MusicEclipse ||
-            id >= BeatFlash && id <= EdgeMeter;
+            id >= BeatFlash && id <= EdgeMeter || id >= PrismDrop && id <= GravityLens;
     }
 
     internal static EffectCategory Category(int id)
@@ -312,6 +312,8 @@ internal sealed partial class KeyboardPreview : Control
     private Color Light(Key key, int row, double t, out double amount)
     {
         double x = key.Start + key.Width / 2;
+        if (Effect == AiStatusEffect) return AiStatusLight(key, x, row, out amount);
+        if (Effect >= PrismDrop && Effect <= GravityLens) return MusicShowLight(key, x, row, t, out amount);
         if (Effect >= OceanWave && Effect <= EdgeMeter) return AdditionalLight(key, x, row, t, out amount);
         double distance = Math.Sqrt(Math.Pow((x - 7.7) / 2.2, 2) + Math.Pow(row - 2, 2));
         double wave = .5 + .5 * Math.Cos(x * .58 - t * 3 + row * .48);

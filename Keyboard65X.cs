@@ -420,8 +420,16 @@ internal sealed class LightingWindow : Form
     private readonly Button off = new Button();
     private readonly Button editor = new Button();
     private readonly Button musicSettingsButton = new Button { Text = "音乐自动切换", AutoSize = true, Anchor = AnchorStyles.Right };
+    private readonly Button aiSettingsButton = new Button { Text = "AI 状态灯", AutoSize = true, Anchor = AnchorStyles.Right };
     private readonly System.Windows.Forms.Timer audioPoll = new System.Windows.Forms.Timer { Interval = 25 };
     private readonly System.Windows.Forms.Timer appAudioPoll = new System.Windows.Forms.Timer { Interval = 100 };
+    private readonly System.Windows.Forms.Timer aiPoll = new System.Windows.Forms.Timer { Interval = 125 };
+    private AiActivity aiActivity;
+    private AiSignalPipe aiPipe;
+    private AiTypingMonitor aiTyping;
+    private bool aiMode, detectAiTyping, resumeAiDraft, restoreAfterAi;
+    private AiPhase aiPhase;
+    private string aiClient;
     private readonly Stopwatch musicSilence = new Stopwatch();
     private readonly string musicSettingsPath;
     private MusicSwitchSettings musicSettings;
@@ -473,6 +481,8 @@ internal sealed class LightingWindow : Form
         output.Failed += error => status.Text = "无法更新实体键盘灯光：" + error.Message;
         audioPoll.Tick += delegate { SampleAudio(false); };
         appAudioPoll.Tick += async delegate { await PollMusicApps(); };
+        aiPoll.Tick += delegate { RefreshAiStatus(); };
+        aiSettingsButton.Click += async delegate { await ConfigureAi(); };
         musicSettingsButton.Click += async delegate { await ConfigureMusicSwitch(); };
         Font = new Font("Microsoft YaHei UI", 10);
         BackColor = Color.FromArgb(246, 248, 247);
@@ -489,11 +499,13 @@ internal sealed class LightingWindow : Form
         foreach (int height in new[] { 42, 28, 45, 31 }) layout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         Controls.Add(layout);
-        var heading = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Margin = new Padding(0) };
+        var heading = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, Margin = new Padding(0) };
         heading.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        heading.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         heading.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         heading.Controls.Add(new Label { Text = "键盘灯光", Font = new Font(Font.FontFamily, 21, FontStyle.Bold), AutoSize = true }, 0, 0);
         heading.Controls.Add(musicSettingsButton, 1, 0);
+        heading.Controls.Add(aiSettingsButton, 2, 0);
         layout.Controls.Add(heading, 0, 0);
         layout.Controls.Add(new Label { Text = "TANNSEN 65X  ·  USB 有线", AutoSize = true, ForeColor = Color.FromArgb(65, 91, 82) }, 0, 1);
         preview.Dock = DockStyle.Fill;
@@ -598,7 +610,8 @@ internal sealed class LightingWindow : Form
             {
                 bool reconnecting = !ready;
                 await Run(false);
-                if (reconnecting && ready && musicSettings.Enabled) await RestoreMusicDefault(false);
+                if (reconnecting && ready && aiMode) PreviewDraft();
+                else if (reconnecting && ready && musicSettings.Enabled) await RestoreMusicDefault(false);
             }
         };
         off.Text = "暂时关灯";
@@ -750,7 +763,96 @@ internal sealed class LightingWindow : Form
 
     private void UpdateMusicMonitor()
     {
-        appAudioPoll.Enabled = musicSettings.Enabled && musicSettings.Apps.Any(app => app.Enabled);
+        appAudioPoll.Enabled = !aiMode && musicSettings.Enabled && musicSettings.Apps.Any(app => app.Enabled);
+    }
+
+    private async Task ConfigureAi()
+    {
+        using (var dialog = new AiStatusDialog(aiMode, detectAiTyping))
+        {
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            detectAiTyping = dialog.DetectTyping;
+            try { await SwitchAiMode(dialog.EnabledMode); }
+            catch (Exception error) { MessageBox.Show(this, error.Message, "AI 状态灯"); }
+        }
+    }
+
+    private async Task SwitchAiMode(bool enabled)
+    {
+        if (enabled && !aiMode)
+        {
+            aiPipe = new AiSignalPipe();
+            aiActivity = new AiActivity();
+            resumeAiDraft = output.IsActive && !autoMusicActive;
+            restoreAfterAi = autoMusicActive;
+            autoMusicActive = false;
+            StopAudio();
+            StopKeyInput();
+            aiMode = true;
+            aiPhase = AiPhase.Idle;
+            aiClient = null;
+            aiPoll.Start();
+        }
+        else if (!enabled && aiMode)
+        {
+            aiMode = false;
+            StopAiMonitor();
+            if (ready && restoreAfterAi) await RestoreMusicDefault();
+            else if (ready && !resumeAiDraft) await Run(false);
+        }
+        else if (!enabled) return;
+
+        if (aiMode && detectAiTyping && aiTyping == null) aiTyping = new AiTypingMonitor();
+        else if (!detectAiTyping) StopAiTyping();
+        UpdateMusicMonitor();
+        UpdateControls();
+        if (aiMode || resumeAiDraft) PreviewDraft();
+        UpdateAudio();
+        UpdateKeyInput();
+    }
+
+    private void RefreshAiStatus()
+    {
+        if (aiPipe == null) return;
+        var now = DateTime.UtcNow;
+        AiSignal signal;
+        while (aiPipe.TryRead(out signal)) aiActivity.Apply(signal, now);
+        string client;
+        AiPhase phase = aiActivity.Current(now, out client);
+        string typingClient = aiTyping == null ? null : aiTyping.ActiveClient(now);
+        if (typingClient != null && (phase == AiPhase.Idle || phase == AiPhase.Waiting && typingClient == client))
+        {
+            phase = AiPhase.Typing;
+            client = typingClient;
+        }
+        if (phase == aiPhase && client == aiClient) return;
+        aiPhase = phase;
+        aiClient = client;
+        preview.SetAiStatus(phase, client);
+        status.Text = AiStatusText();
+        output.Wake();
+    }
+
+    private string AiStatusText()
+    {
+        string name = AiSignal.DisplayName(aiClient);
+        return "AI 状态灯 · " + (name.Length == 0 ? "" : name + " · ") + AiSignal.DisplayPhase(aiPhase);
+    }
+
+    private void StopAiTyping()
+    {
+        if (aiTyping == null) return;
+        aiTyping.Dispose();
+        aiTyping = null;
+    }
+
+    private void StopAiMonitor()
+    {
+        aiPoll.Stop();
+        StopAiTyping();
+        if (aiPipe == null) return;
+        aiPipe.Dispose();
+        aiPipe = null;
     }
 
     private async Task RestoreMusicDefault(bool readBoard = true)
@@ -770,7 +872,7 @@ internal sealed class LightingWindow : Form
 
     private async Task PollMusicApps()
     {
-        if (autoMusicPending || busy || !ready || closingPreview || editingMusicSettings) return;
+        if (aiMode || autoMusicPending || busy || !ready || closingPreview || editingMusicSettings) return;
         var settings = musicSettings;
         autoMusicPending = true;
         try
@@ -779,7 +881,7 @@ internal sealed class LightingWindow : Form
             float peak;
             try { peak = await Task.Run(() => AppAudioMeter.Sample(apps)); }
             catch (COMException) { peak = 0; }
-            if (IsDisposed || busy || closingPreview || editingMusicSettings || !ReferenceEquals(settings, musicSettings)) return;
+            if (IsDisposed || aiMode || busy || closingPreview || editingMusicSettings || !ReferenceEquals(settings, musicSettings)) return;
             await UpdateMusicPlayback(peak);
         }
         finally { autoMusicPending = false; }
@@ -911,6 +1013,18 @@ internal sealed class LightingWindow : Form
 
     private void PreviewDraft()
     {
+        if (aiMode)
+        {
+            preview.Effect = KeyboardPreview.AiStatusEffect;
+            preview.SetCustom(null, null);
+            preview.SetAiStatus(aiPhase, aiClient);
+            preview.Brightness = brightness.Value == 0 ? 180 : brightness.Value;
+            colorInfo.Text = "蓝紫思考 · 青色执行 · 金色等待 · 粉色输入 · 绿色完成";
+            status.Text = AiStatusText();
+            preview.Invalidate();
+            if (ready && !busy) { output.Start(); output.Wake(); }
+            return;
+        }
         int selection = EffectiveEffect;
         bool creative = KeyboardPreview.IsCreative(selection);
         preview.Effect = selection;
@@ -955,10 +1069,10 @@ internal sealed class LightingWindow : Form
 
     private void UpdateControls()
     {
-        bool editable = ready && !busy;
+        bool editable = ready && !busy && !aiMode;
         int mode = SelectedEffect;
-        bool music = KeyboardPreview.UsesAudio(EffectiveEffect);
-        bool interactive = KeyboardPreview.IsInteractive(EffectiveEffect);
+        bool music = !aiMode && KeyboardPreview.UsesAudio(EffectiveEffect);
+        bool interactive = !aiMode && KeyboardPreview.IsInteractive(EffectiveEffect);
         categories.Enabled = editable && !autoMusicActive;
         modes.Enabled = editable && !autoMusicActive && modes.Items.Count > 0;
         brightness.Enabled = editable && mode >= 0 && !autoMusicActive;
@@ -976,15 +1090,17 @@ internal sealed class LightingWindow : Form
         trailLength.Enabled = editable && interactive;
         palette.Enabled = editable && (autoMusicActive || mode >= 0 && SelectedCustom == null && mode != BoardStaticIndex);
         read.Text = autoMusicActive ? "本次停止律动" : ready ? (SoftwareSelected ? "停止播放" : "撤销未应用") : "重新读取";
-        read.Enabled = !busy;
-        editor.Enabled = !busy && !autoMusicActive;
-        musicSettingsButton.Enabled = !busy;
+        read.Enabled = !busy && (!aiMode || !ready);
+        editor.Enabled = !busy && !aiMode && !autoMusicActive;
+        musicSettingsButton.Enabled = !busy && !aiMode;
+        aiSettingsButton.Text = aiMode ? "AI 状态灯开启" : "AI 状态灯";
+        aiSettingsButton.Enabled = !busy;
         editor.Text = SelectedCustom != null ? "编辑自定义" : "自定义编辑器";
     }
 
     private void UpdateKeyInput()
     {
-        if (!ready || busy || !KeyboardPreview.IsInteractive(EffectiveEffect) || !IsHandleCreated)
+        if (aiMode || !ready || busy || !KeyboardPreview.IsInteractive(EffectiveEffect) || !IsHandleCreated)
         {
             StopKeyInput();
             return;
@@ -1023,7 +1139,7 @@ internal sealed class LightingWindow : Form
 
     private void UpdateAudio()
     {
-        if (autoMusicActive) { StopAudio(); return; }
+        if (aiMode || autoMusicActive) { StopAudio(); return; }
         if (!ready || busy || !KeyboardPreview.UsesAudio(SelectedEffect)) { StopAudio(); return; }
         if (audio != null) return;
         try
@@ -1058,6 +1174,7 @@ internal sealed class LightingWindow : Form
         if (!immediate)
         {
             float rising = Math.Max(0, level - previousAudioLevel - .025f);
+            if (rising >= .055f || level > .07f && previousAudioLevel < .035f) preview.MarkBeat();
             preview.AudioBeat = Math.Max(preview.AudioBeat * (autoMusicActive ? .48f : .83f), Math.Min(1, rising * 3));
         }
         previousAudioLevel = level;
@@ -1070,6 +1187,7 @@ internal sealed class LightingWindow : Form
         audioPoll.Stop();
         if (audio != null) { audio.Dispose(); audio = null; }
         lastAudioPeak = previousAudioLevel = preview.AudioBeat = 0;
+        preview.ClearBeat();
         preview.AudioLevel = 0;
     }
 
@@ -1150,13 +1268,26 @@ internal sealed class LightingWindow : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { StopAudio(); StopKeyInput(); audioPoll.Dispose(); appAudioPoll.Dispose(); }
+        if (disposing)
+        {
+            StopAiMonitor();
+            StopAudio();
+            StopKeyInput();
+            aiPoll.Dispose();
+            audioPoll.Dispose();
+            appAudioPoll.Dispose();
+        }
         base.Dispose(disposing);
     }
 
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args.Length == 3 && args[0] == "--ai-event")
+        {
+            AiSignal.Relay(args[1], args[2]);
+            return 0;
+        }
 #if DIAGNOSTICS
         if (args.Length == 1 && args[0] == "--editor-test")
         {
