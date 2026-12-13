@@ -2,7 +2,10 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 internal sealed class KeyboardPreview : Control
@@ -28,7 +31,8 @@ internal sealed class KeyboardPreview : Control
     {
         internal string Name;
         internal float Start, Width;
-        internal Key(string name, float start, float width) { Name = name; Start = start; Width = width; }
+        internal int LightIndex;
+        internal Key(string name, float start, float width, int lightIndex) { Name = name; Start = start; Width = width; LightIndex = lightIndex; }
     }
 
     internal KeyboardPreview()
@@ -39,11 +43,11 @@ internal sealed class KeyboardPreview : Control
         AccessibleName = "随设置变化的键盘灯光预览";
         rows = new[]
         {
-            Row("Esc 1 2 3 4 5 6 7 8 9 0 - = ←:2 Del"),
-            Row("Tab:1.5 Q W E R T Y U I O P [ ] \\:1.5 PgUp"),
-            Row("Caps:1.75 A S D F G H J K L ; ' Enter:2.25 PgDn"),
-            Row("Shift:2.25 Z X C V B N M , . / Shift:1.75 ↑ End"),
-            Row("Ctrl:1.25 Win:1.25 Alt:1.25 Space:6.25 Alt Fn Ctrl ← ↓ →")
+            Row("Esc 1 2 3 4 5 6 7 8 9 0 - = ⌫:2", 0,17,18,19,20,21,22,23,24,25,26,27,28,29),
+            Row("Tab:1.5 Q W E R T Y U I O P [ ] \\:1.5 PgUp", 37,38,39,40,41,42,43,44,45,46,47,48,49,50,32),
+            Row("Caps:1.75 A S D F G H J K L ; ' Enter:2.25 PgDn", 58,59,60,61,62,63,64,65,66,67,68,69,71,53),
+            Row("Shift:2.25 Z X C V B N M , . / Shift:1.75 ↑", 76,78,79,80,81,82,83,84,85,86,87,89,90),
+            Row("Ctrl:1.25 Win:1.25 Alt:1.25 Space:6.25 Alt Fn Ctrl ← ↓ →", 95,96,97,98,99,100,103,104,105,106)
         };
         frame.Tick += delegate
         {
@@ -54,7 +58,7 @@ internal sealed class KeyboardPreview : Control
         };
     }
 
-    private static Key[] Row(string definition)
+    private static Key[] Row(string definition, params int[] lightIndices)
     {
         var parts = definition.Split(' ');
         var row = new Key[parts.Length];
@@ -63,7 +67,9 @@ internal sealed class KeyboardPreview : Control
         {
             var pieces = parts[index].Split(':');
             float width = pieces.Length == 2 ? float.Parse(pieces[1], System.Globalization.CultureInfo.InvariantCulture) : 1;
-            row[index] = new Key(pieces[0], position, width);
+            if (index == parts.Length - 1 && (pieces[0] == "PgUp" || pieces[0] == "PgDn" || pieces[0] == "↑") || pieces[0] == "←")
+                position += .25f;
+            row[index] = new Key(pieces[0], position, width, lightIndices[index]);
             position += width;
         }
         return row;
@@ -95,7 +101,7 @@ internal sealed class KeyboardPreview : Control
     {
         double distance = Math.Sqrt(Math.Pow((x - 7.7) / 2.2, 2) + Math.Pow(row - 2, 2));
         double wave = .5 + .5 * Math.Cos(x * .58 - t * 3 + row * .48);
-        Color shade = Spectrum(x * .44 + row * .26 - t * 2.2);
+        Color shade = Effect == 2 || Effect == 9 || Effect == 12 ? Spectrum(x * .44 + row * .26 - t * 2.2) : Tint;
         amount = .7;
         switch (Effect)
         {
@@ -110,33 +116,52 @@ internal sealed class KeyboardPreview : Control
                 bool shaft = trail >= -.5 && trail <= 4.6 && Math.Abs(row - arrowRow) < .42;
                 bool head = trail >= -.55 && trail <= 1.5 && Math.Abs(row - arrowRow) < .32 + Math.Max(0, trail) * .65;
                 if ((shaft || head) && loop < 2.3) { amount = head ? 1 : .84; return Color.FromArgb(255, 211, 103); }
-                amount = inHeart ? .65 + .25 * Math.Cos(t * 4) : 0;
-                return Color.FromArgb(255, 57, 108);
+                amount = inHeart ? .65 + .25 * Math.Cos(t * 4) : .12;
+                return inHeart ? Color.FromArgb(255, 57, 108) : Color.White;
             case Music:
-                amount = AudioLevel * Limit(1.2 - distance * .17 + AudioLevel * .6);
-                return Mix(Color.FromArgb(38, 237, 226), Color.FromArgb(239, 93, 255), AudioLevel);
+                double pulse = AudioLevel * Limit(1.2 - distance * .17 + AudioLevel * .6);
+                amount = .12 + .88 * pulse;
+                return Mix(Color.White, Mix(Color.FromArgb(38, 237, 226), Color.FromArgb(239, 93, 255), AudioLevel), Limit(pulse * 2));
             case Aurora:
                 amount = .13 + .87 * wave * wave;
                 return Mix(Color.FromArgb(40, 198, 220), Color.FromArgb(171, 105, 255), .5 + .5 * Math.Cos(row - t + x * .25));
             case 0: amount = .25 + .75 * wave; break;
             case 1: amount = .16 + .8 * wave * wave; break;
-            case 2: return Mix(Tint, shade, .35);
+            case 2: return shade;
             case 3: amount = .25 + .75 * (.5 + .5 * Math.Cos(x * .92 + t * 3 - row)); break;
             case 4: amount = Limit(1 - Math.Abs(x - (t * 7 % 16)) * .85 - Math.Abs(row - (int)(t * 2) % 5) * .8); break;
             case 5: amount = .08 + .92 * (.5 + .5 * Math.Cos(t * 2.5)); break;
-            case 6: return shade;
+            case 6: amount = 1; return shade;
             case 7: amount = Limit(1 - Math.Abs(distance - t * 2.4 % 4.6) * 1.35); break;
             case 8: amount = (.5 + .5 * Math.Cos(distance * 2 + t * 4 + row * 1.4)); break;
-            case 9: amount = .38 + .62 * wave; return Mix(Tint, shade, .35);
+            case 9: amount = .38 + .62 * wave; return shade;
             case 10: amount = Limit(1 - Math.Abs(Math.Abs(x - 7.7) - t * 6.0 % 8.2) * .95); break;
             case 11:
                 double index = row * 16 + (row % 2 == 0 ? x : 16 - x);
                 double tail = (t * 24 - index + 80) % 80;
                 amount = Limit(1 - tail / 13);
                 break;
-            case 12: amount = .2 + .8 * Limit(1 - Math.Abs(distance - (4.6 - t * 2.4 % 4.6)) * .9); return Tint;
+            case 12: amount = .2 + .8 * Limit(1 - Math.Abs(distance - (4.6 - t * 2.4 % 4.6)) * .9); return shade;
         }
         return shade;
+    }
+
+    internal byte[] MakeFrame()
+    {
+        var frameData = new byte[436];
+        for (int row = 0; row < rows.Length; row++)
+        foreach (var key in rows[row])
+        {
+            double amount;
+            var tint = Light(key.Start + key.Width / 2, row, animationTime, out amount);
+            var rgb = Mix(Color.Black, tint, amount * Brightness / 255.0);
+            int index = key.LightIndex * 4;
+            frameData[index] = rgb.R;
+            frameData[index + 1] = rgb.G;
+            frameData[index + 2] = rgb.B;
+            frameData[index + 3] = 255;
+        }
+        return frameData;
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -144,9 +169,9 @@ internal sealed class KeyboardPreview : Control
         base.OnPaint(e);
         var g = e.Graphics;
         g.Clear(Color.FromArgb(229, 237, 234));
-        float unit = Math.Min((ClientSize.Width - 12) / 16f, (ClientSize.Height - 10) / 5f);
+        float unit = Math.Min((ClientSize.Width - 12) / 16.25f, (ClientSize.Height - 10) / 5f);
         if (unit < 3) return;
-        g.TranslateTransform((ClientSize.Width - unit * 16) / 2, (ClientSize.Height - unit * 5) / 2);
+        g.TranslateTransform((ClientSize.Width - unit * 16.25f) / 2, (ClientSize.Height - unit * 5) / 2);
         g.SmoothingMode = SmoothingMode.AntiAlias;
         using (var brush = new SolidBrush(Color.Black))
         using (var text = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.None })
@@ -174,6 +199,65 @@ internal sealed class KeyboardPreview : Control
     {
         if (disposing) { frame.Dispose(); keyFont.Dispose(); }
         base.Dispose(disposing);
+    }
+}
+
+internal sealed class LivePreviewOutput
+{
+    private readonly KeyboardPreview preview;
+    private Task session = Task.FromResult(0);
+    private bool stopRequested;
+    internal bool IsActive { get { return !session.IsCompleted; } }
+    internal event Action<Exception> Failed;
+
+    internal LivePreviewOutput(KeyboardPreview preview) { this.preview = preview; }
+
+    internal void Start()
+    {
+        if (IsActive) return;
+        stopRequested = false;
+        session = StreamFrames();
+    }
+
+    internal Task Stop()
+    {
+        stopRequested = true;
+        return session;
+    }
+
+    private async Task StreamFrames()
+    {
+        try
+        {
+            using (var device = await Task.Run(() => Keyboard65X.Open()))
+            {
+                if (stopRequested) return;
+                ExceptionDispatchInfo failure = null;
+                try
+                {
+                    await device.StartLive();
+                    byte[] previous = null;
+                    while (!stopRequested)
+                    {
+                        byte[] frame = preview.MakeFrame();
+                        if (previous == null || !frame.SequenceEqual(previous))
+                        {
+                            await device.WriteLiveFrame(frame);
+                            previous = frame;
+                        }
+                        await Task.Delay(40);
+                    }
+                }
+                catch (Exception error) { failure = ExceptionDispatchInfo.Capture(error); }
+                await device.StopLive();
+                if (failure != null) failure.Throw();
+            }
+        }
+        catch (Exception error)
+        {
+            var failed = Failed;
+            if (failed != null) failed(error);
+        }
     }
 }
 
@@ -234,6 +318,8 @@ internal sealed class EffectGallery : Form
     private readonly Label status = new Label { Dock = DockStyle.Fill };
     private readonly Timer poll = new Timer { Interval = 25 };
     private SystemAudioLevel audio;
+    private readonly LivePreviewOutput output;
+    private bool closing;
 
     internal EffectGallery()
     {
@@ -250,7 +336,7 @@ internal sealed class EffectGallery : Form
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 39));
         Controls.Add(layout);
         layout.Controls.Add(new Label { Text = "创意灯效", AutoSize = true, Font = new Font(Font.FontFamily, 18, FontStyle.Bold) }, 0, 0);
-        layout.Controls.Add(new Label { Text = "屏幕预览 · 65X 暂无可用的实时逐键接口", AutoSize = true }, 0, 1);
+        layout.Controls.Add(new Label { Text = "实体键盘实时播放 · 关闭此窗口后恢复板载灯光", AutoSize = true }, 0, 1);
         effects.AccessibleName = "创意灯效";
         effects.Items.AddRange(new object[] { "一箭穿心", "音乐律动", "极光扫过" });
         effects.SelectedIndexChanged += delegate { SelectEffect(); };
@@ -262,7 +348,10 @@ internal sealed class EffectGallery : Form
             try { preview.AudioLevel = Math.Max(preview.AudioLevel * .86f, Math.Min(1, audio.Peak() * 2)); }
             catch (COMException) { StopMeter(); status.Text = "音频输出已断开，请重新选择音乐律动。"; }
         };
+        output = new LivePreviewOutput(preview);
+        output.Failed += error => status.Text = "实体键盘预览失败：" + error.Message;
         effects.SelectedIndex = 0;
+        Shown += delegate { output.Start(); };
     }
 
     private void SelectEffect()
@@ -289,5 +378,17 @@ internal sealed class EffectGallery : Form
     {
         if (disposing) { StopMeter(); poll.Dispose(); }
         base.Dispose(disposing);
+    }
+
+    protected override async void OnFormClosing(FormClosingEventArgs e)
+    {
+        base.OnFormClosing(e);
+        if (!output.IsActive) return;
+        e.Cancel = true;
+        if (closing) return;
+        closing = true;
+        StopMeter();
+        await output.Stop();
+        Close();
     }
 }

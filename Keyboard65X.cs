@@ -161,7 +161,71 @@ internal sealed class Keyboard65X : IDisposable
 
     internal Task<byte[]> Read() { return Configure(null); }
 
+    internal Task StartLive() { return SetLive(true); }
+    internal Task StopLive() { return SetLive(false); }
+
+    private async Task SetLive(bool enabled)
+    {
+        var packet = new byte[ReportSize];
+        packet[3] = enabled ? (byte)1 : (byte)0;
+        await Exchange(0xDC, packet).ConfigureAwait(false);
+    }
+
+    internal async Task WriteLiveFrame(byte[] colors)
+    {
+        if (colors.Length != 436) throw new ArgumentException("65X 灯光帧长度错误。");
+        await Exchange(1).ConfigureAwait(false);
+        try
+        {
+            for (int offset = 0; offset < colors.Length; offset += 56)
+            {
+                var packet = new byte[ReportSize];
+                int length = Math.Min(56, colors.Length - offset);
+                packet[3] = 2;
+                packet[5] = (byte)length;
+                packet[6] = (byte)(offset & 255);
+                packet[7] = (byte)(offset >> 8);
+                Buffer.BlockCopy(colors, offset, packet, 9, length);
+                await Exchange(0xDD, packet).ConfigureAwait(false);
+                await Task.Delay(6).ConfigureAwait(false);
+            }
+        }
+        finally { Exchange(2).GetAwaiter().GetResult(); }
+    }
+
 #if DIAGNOSTICS
+    internal void VerifyLive()
+    {
+        var saved = Read().GetAwaiter().GetResult();
+        var colors = new byte[436];
+        for (int i = 0; i < 109; i++)
+        {
+            colors[4 * i] = 28;
+            colors[4 * i + 1] = 28;
+            colors[4 * i + 2] = 28;
+            colors[4 * i + 3] = 255;
+        }
+        var watch = Stopwatch.StartNew();
+        try
+        {
+            StartLive().GetAwaiter().GetResult();
+            WriteLiveFrame(colors).GetAwaiter().GetResult();
+            Console.WriteLine("RAM frame acknowledged after {0}ms", watch.ElapsedMilliseconds);
+        }
+        finally { StopLive().GetAwaiter().GetResult(); }
+        var restored = Read().GetAwaiter().GetResult();
+        if (!saved.Skip(9).Take(32).SequenceEqual(restored.Skip(9).Take(32)))
+        {
+            for (int i = 9; i < 41; i++)
+                if (saved[i] != restored[i]) Console.WriteLine("After live [{0}] {1:X2} -> {2:X2}", i, saved[i], restored[i]);
+            Configure(data => Buffer.BlockCopy(saved, 9, data, 9, 32)).GetAwaiter().GetResult();
+            restored = Read().GetAwaiter().GetResult();
+            if (!saved.Skip(9).Take(32).SequenceEqual(restored.Skip(9).Take(32)))
+                throw new IOException("Restoring the saved configuration failed.");
+        }
+        Console.WriteLine("Saved configuration unchanged after leaving live mode.");
+    }
+
     internal async Task VerifyLighting()
     {
         var before = await Read().ConfigureAwait(false);
@@ -254,11 +318,12 @@ internal sealed class LightingWindow : Form
     private readonly Label colorInfo = new Label();
     private readonly FlowLayoutPanel palette = new FlowLayoutPanel();
     private readonly KeyboardPreview preview = new KeyboardPreview { Brightness = 0 };
+    private readonly LivePreviewOutput output;
     private readonly Button apply = new Button();
     private readonly Button read = new Button();
     private readonly Button off = new Button();
     private Color color;
-    private bool ready, busy, colorChanged, speedChanged;
+    private bool ready, busy, colorChanged, speedChanged, closingPreview;
     private int currentMode;
     private static readonly string[] ColorNames = { "红", "橙", "黄", "绿", "青", "蓝", "紫", "白" };
     private static readonly Color[] Colors =
@@ -271,6 +336,8 @@ internal sealed class LightingWindow : Form
     internal LightingWindow()
     {
         Text = "65X 键盘灯光";
+        output = new LivePreviewOutput(preview);
+        output.Failed += error => status.Text = "实体键盘预览失败：" + error.Message;
         Font = new Font("Microsoft YaHei UI", 10);
         BackColor = Color.FromArgb(246, 248, 247);
         ForeColor = Color.FromArgb(25, 47, 41);
@@ -284,7 +351,7 @@ internal sealed class LightingWindow : Form
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         Controls.Add(layout);
         layout.Controls.Add(new Label { Text = "键盘灯光", Font = new Font(Font.FontFamily, 21, FontStyle.Bold), AutoSize = true }, 0, 0);
-        layout.Controls.Add(new Label { Text = "TANNSEN 65X  ·  屏幕实时预览", AutoSize = true, ForeColor = Color.FromArgb(65, 91, 82) }, 0, 1);
+        layout.Controls.Add(new Label { Text = "TANNSEN 65X  ·  实体键盘实时预览", AutoSize = true, ForeColor = Color.FromArgb(65, 91, 82) }, 0, 1);
         preview.Dock = DockStyle.Fill;
         preview.Margin = new Padding(0, 0, 0, 10);
         layout.Controls.Add(preview, 0, 2);
@@ -336,7 +403,24 @@ internal sealed class LightingWindow : Form
         apply.ForeColor = Color.White;
         apply.FlatStyle = FlatStyle.Flat;
         var gallery = new Button { Text = "创意灯效预览" };
-        gallery.Click += delegate { using (var effects = new EffectGallery()) effects.ShowDialog(this); };
+        gallery.Click += async delegate
+        {
+            if (busy) return;
+            busy = true;
+            UpdateControls();
+            try
+            {
+                await output.Stop();
+                using (var effects = new EffectGallery()) effects.ShowDialog(this);
+                status.Text = "已退出创意灯效。";
+            }
+            finally
+            {
+                busy = false;
+                UpdateControls();
+                if (HasDraft()) PreviewDraft();
+            }
+        };
         foreach (Button button in new[] { apply, read, off, gallery })
         {
             button.Size = new Size(118, 34);
@@ -347,7 +431,7 @@ internal sealed class LightingWindow : Form
         status.Dock = DockStyle.Fill;
         status.Text = "正在查找键盘…";
         layout.Controls.Add(status, 0, 9);
-        layout.Controls.Add(new Label { Text = "关闭窗口即丢弃未应用的调整。屏幕灯效为近似预览。", AutoSize = true }, 0, 10);
+        layout.Controls.Add(new Label { Text = "预览通过实时灯光播放。关闭窗口会恢复板载设置。", AutoSize = true }, 0, 10);
         UpdateControls();
         Shown += async delegate { await Run(false); };
     }
@@ -367,14 +451,14 @@ internal sealed class LightingWindow : Form
 
     private static bool CanColor(int mode)
     {
-        return mode == 2 || mode == 9 || mode == 12;
+        return mode >= 0 && mode < Keyboard65X.Modes.Length && mode != 2 && mode != 9 && mode != 12;
     }
 
     private void PickColor(Color picked)
     {
         color = picked;
         colorChanged = true;
-        if (!CanColor(modes.SelectedIndex)) modes.SelectedIndex = 12;
+        if (!CanColor(modes.SelectedIndex)) modes.SelectedIndex = 6;
         PreviewDraft();
     }
 
@@ -388,13 +472,17 @@ internal sealed class LightingWindow : Form
         int colorIndex = Array.FindIndex(Colors, swatch => swatch.ToArgb() == color.ToArgb());
         colorInfo.Text = CanColor(modes.SelectedIndex)
             ? "当前配色  " + (colorIndex < 0 ? "自定义" : ColorNames[colorIndex] + "色")
-            : "当前灯效使用内置配色。选色会将草稿切换到「汇聚」。";
+            : "当前灯效使用内置配色。选色会将草稿切换到「静态」。";
         for (int index = 0; index < Colors.Length && index < palette.Controls.Count; index++)
         {
             var swatch = (Button)palette.Controls[index];
             swatch.FlatAppearance.BorderSize = CanColor(modes.SelectedIndex) && index == colorIndex ? 3 : 1;
         }
-        if (ready && !busy) status.Text = "正在预览。点击「应用到键盘」才会保存。";
+        if (ready && !busy)
+        {
+            status.Text = "正在实体键盘预览。点击「应用到键盘」才会保存。";
+            output.Start();
+        }
     }
 
     private void UpdateControls()
@@ -402,11 +490,19 @@ internal sealed class LightingWindow : Form
         bool editable = ready && !busy;
         modes.Enabled = brightness.Enabled = apply.Enabled = off.Enabled = editable;
         int mode = modes.SelectedIndex;
-        speed.Enabled = editable && (mode == 4 || mode == 6 || mode == 8);
+        speed.Enabled = editable && mode >= 0 && mode != 4 && mode != 6 && mode != 8;
         palette.Enabled = editable;
         read.Text = ready ? "撤销未应用" : "重新读取";
         read.Enabled = !busy;
     }
+
+    private bool HasDraft()
+    {
+        return ready && (modes.SelectedIndex != currentMode && modes.SelectedIndex >= 0 ||
+            brightness.Value != currentBrightness || colorChanged || speedChanged);
+    }
+
+    private int currentBrightness;
 
     private async Task Run(bool write)
     {
@@ -420,12 +516,14 @@ internal sealed class LightingWindow : Form
         status.Text = write ? "正在写入并读回验证…" : "正在读取键盘设置…";
         try
         {
+            await output.Stop();
             byte[] state = await Task.Run(async () =>
             {
                 using (var device = Keyboard65X.Open())
                     return write ? await device.Set(mode, level, rate, rgb) : await device.Read();
             });
             currentMode = state[11];
+            currentBrightness = state[12];
             modes.SelectedIndex = currentMode < Keyboard65X.Modes.Length ? currentMode : -1;
             brightness.Value = state[12];
             brightnessValue.Text = Math.Round(brightness.Value * 100.0 / 255) + "%";
@@ -444,10 +542,21 @@ internal sealed class LightingWindow : Form
         finally { busy = false; UpdateControls(); }
     }
 
-    protected override void OnFormClosing(FormClosingEventArgs e)
+    protected override async void OnFormClosing(FormClosingEventArgs e)
     {
-        if (busy && e.CloseReason == CloseReason.UserClosing) e.Cancel = true;
         base.OnFormClosing(e);
+        if (e.CloseReason != CloseReason.UserClosing) return;
+        if (busy) { e.Cancel = true; return; }
+        if (!output.IsActive) return;
+        e.Cancel = true;
+        if (closingPreview) return;
+        closingPreview = true;
+        busy = true;
+        UpdateControls();
+        status.Text = "正在恢复板载灯光…";
+        await output.Stop();
+        busy = false;
+        Close();
     }
 
     [STAThread]
@@ -470,18 +579,21 @@ internal sealed class LightingWindow : Form
                     {
                         for (int retry = 0; !window.ready && retry < 80; retry++) await Task.Delay(50);
                         if (!window.ready) throw new InvalidOperationException(window.status.Text);
-                        window.modes.SelectedIndex = 6;
+                        window.modes.SelectedIndex = 2;
                         ((Button)window.palette.Controls[0]).PerformClick();
                         window.brightness.Value = 77;
-                        if (window.preview.Effect != 12 || window.preview.Brightness != 77 ||
+                        if (window.preview.Effect != 6 || window.preview.Brightness != 77 ||
                             window.preview.Tint.ToArgb() != Colors[0].ToArgb())
                             throw new InvalidOperationException("The preview did not reflect the color and brightness controls.");
                         window.off.PerformClick();
                         if (window.preview.Brightness != 0) throw new InvalidOperationException("Off preview failed.");
+                        await Task.Delay(400);
+                        if (!window.output.IsActive) throw new InvalidOperationException(window.status.Text);
                         window.read.PerformClick();
                         for (int retry = 0; window.busy && retry < 80; retry++) await Task.Delay(50);
                         if (!window.ready || window.preview.Brightness != before[12]) throw new InvalidOperationException("Undo failed.");
                         window.PickColor(Colors[6]);
+                        await Task.Delay(300);
                         using (var bitmap = new Bitmap(window.Width, window.Height))
                         {
                             window.DrawToBitmap(bitmap, new Rectangle(0, 0, window.Width, window.Height));
@@ -503,7 +615,7 @@ internal sealed class LightingWindow : Form
             Console.WriteLine("Draft preview, undo and closing without apply verified.");
             return 0;
         }
-        if (args.Length == 1 && (args[0] == "--read" || args[0] == "--verify"))
+        if (args.Length == 1 && (args[0] == "--read" || args[0] == "--verify" || args[0] == "--live-test"))
         {
             try
             {
@@ -512,6 +624,8 @@ internal sealed class LightingWindow : Form
                     byte[] state = device.Read().GetAwaiter().GetResult();
                     if (args[0] == "--verify")
                         device.VerifyLighting().GetAwaiter().GetResult();
+                    if (args[0] == "--live-test")
+                        device.VerifyLive();
                     Console.WriteLine("Mode={0} Brightness={1} Speed={2} RGB={3:X2}{4:X2}{5:X2}", state[11], state[12], state[13], state[17], state[18], state[19]);
                 }
                 return 0;
