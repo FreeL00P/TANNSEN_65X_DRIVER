@@ -9,7 +9,7 @@ if not exist "%compiler%" (
 
 pushd "%~dp0" || exit /b 1
 if not exist dist mkdir dist
-"%compiler%" /nologo /optimize+ /codepage:65001 /target:winexe /out:dist\65XLighting.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll Keyboard65X.cs LightingPreview.cs CustomEffects.cs
+"%compiler%" /nologo /optimize+ /codepage:65001 /target:winexe /out:dist\65XLighting.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll Keyboard65X.cs LightingPreview.cs CustomEffects.cs KeyboardInput.cs
 set "buildResult=%errorlevel%"
 popd
 if "%buildResult%"=="0" echo Built dist\65XLighting.exe

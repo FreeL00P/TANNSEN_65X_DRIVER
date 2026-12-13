@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -8,7 +9,7 @@ using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-internal enum EffectCategory { All, Board, Flow, Chase, Patterns, Nature, Layout, Audio, Custom }
+internal enum EffectCategory { All, Board, Flow, Chase, Patterns, Nature, Layout, Audio, Interaction, Custom }
 
 internal sealed class KeyboardPreview : Control
 {
@@ -23,7 +24,9 @@ internal sealed class KeyboardPreview : Control
         Butterfly = 59, PixelRocket = 60, PixelSmile = 61, Peacock = 62, PixelNote = 63, MoonPhases = 64,
         StarGate = 65, EnergyWalls = 66, LaserMaze = 67, Race = 68, ArrowBlades = 69, PagePortal = 70,
         MatrixRain = 71, CloudStorm = 72, Koi = 73, Pinwheel = 74, PolarNight = 75,
-        MusicTunnel = 76, MusicTiles = 77, MusicEclipse = 78;
+        MusicTunnel = 76, MusicTiles = 77, MusicEclipse = 78, KeyRipple = 79, TypingTrail = 80, KeyBurst = 81,
+        NebulaDrift = 82, Starfield = 83, NeonGradient = 84, RainbowImpact = 85, FingerFireworks = 86,
+        FingerLightning = 87, KeyAfterglow = 88, AuroraRipple = 89;
     internal static readonly string[] CreativeNames =
     {
         "一箭穿心", "音乐律动", "极光扫过", "星环公转", "空格起航", "方向键接力",
@@ -36,9 +39,11 @@ internal sealed class KeyboardPreview : Control
         "音乐光环", "音乐阶梯", "音乐拼图", "霓虹蝴蝶", "像素火箭", "眨眼笑脸", "孔雀开屏",
         "跳跃音符", "月相轮转", "星门跃迁", "冷暖交锋", "激光迷宫", "外圈竞速", "四向光刃",
         "翻页传送门", "代码雨", "云海电光", "锦鲤巡游", "旋转风车", "极夜流光",
-        "音乐霓虹隧道", "音乐跳格", "音乐日蚀"
+        "音乐霓虹隧道", "音乐跳格", "音乐日蚀", "按键涟漪", "打字拖尾", "按键星爆",
+        "星云漂移", "静夜星空", "霓虹渐层", "彩虹冲击波", "指尖烟花", "指尖闪电", "逐键余辉", "极光叠涟漪"
     };
     internal static bool IsCreative(int id) { return id >= Heart && id < Heart + CreativeNames.Length; }
+    internal static bool IsInteractive(int id) { return id >= KeyRipple && id <= KeyBurst || id >= RainbowImpact && id <= AuroraRipple; }
     internal static bool UsesAudio(int id)
     {
         return id == Music || id == MusicWings || id == MusicRise || id >= MusicHeart && id <= MusicStars ||
@@ -48,16 +53,17 @@ internal sealed class KeyboardPreview : Control
     internal static EffectCategory Category(int id)
     {
         if (UsesAudio(id)) return EffectCategory.Audio;
+        if (IsInteractive(id)) return EffectCategory.Interaction;
         switch (id)
         {
             case Aurora: case Tide: case Diamond: case Lake: case StarGate: case EnergyWalls:
-            case Pinwheel: case PolarNight: return EffectCategory.Flow;
+            case Pinwheel: case PolarNight: case NeonGradient: return EffectCategory.Flow;
             case Scanner: case Comet: case Pendulum: case PaperPlane: case TwinTrains: case Lightning: case Gem:
             case LaserMaze: case MatrixRain: return EffectCategory.Chase;
             case Heart: case Chess: case Hourglass: case Lanterns: case Brackets: case Fireworks: case RainbowArch:
             case Butterfly: case PixelRocket: case PixelSmile: case Peacock: case PixelNote: return EffectCategory.Patterns;
             case Orbit: case Meteor: case Rain: case Fireflies: case Sunrise: case Snow: case Petals:
-            case MoonPhases: case CloudStorm: case Koi: return EffectCategory.Nature;
+            case MoonPhases: case CloudStorm: case Koi: case NebulaDrift: case Starfield: return EffectCategory.Nature;
             case SpaceLaunch: case ArrowCascade: case GameKeys: case PageBeacon: case Runway:
             case ArrowOrbit: case Countdown: case BorderChase: case PageWaterfall:
             case Corners: case Navigation: case Lighthouses: case Race: case ArrowBlades: case PagePortal: return EffectCategory.Layout;
@@ -67,6 +73,9 @@ internal sealed class KeyboardPreview : Control
     private readonly Stopwatch elapsed = Stopwatch.StartNew();
     private readonly Timer frame = new Timer { Interval = 33 };
     private readonly Key[][] rows;
+    private readonly PointF?[] ledPositions = new PointF?[109];
+    private readonly Stopwatch pressClock = Stopwatch.StartNew();
+    private readonly List<PressGlow> presses = new List<PressGlow>();
     private readonly Font keyFont = new Font("Segoe UI", 7.5f);
     private CustomEffect custom;
     private EffectFrame singleFrame;
@@ -76,10 +85,11 @@ internal sealed class KeyboardPreview : Control
     internal int Effect
     {
         get { return effect; }
-        set { if (effect != value) { effect = value; elapsed.Restart(); } }
+        set { if (effect != value) { effect = value; presses.Clear(); elapsed.Restart(); } }
     }
     internal int Speed = 3;
     internal int Brightness = 255;
+    internal int TrailMilliseconds = 700;
     internal Color Tint { get; set; }
     internal Color? CreativeAccent { get; set; }
     internal float AudioLevel;
@@ -91,6 +101,13 @@ internal sealed class KeyboardPreview : Control
         internal float Start, Width;
         internal int LightIndex;
         internal Key(string name, float start, float width, int lightIndex) { Name = name; Start = start; Width = width; LightIndex = lightIndex; }
+    }
+
+    private struct PressGlow
+    {
+        internal PointF Position, Previous;
+        internal double Time;
+        internal bool Connected;
     }
 
     internal KeyboardPreview()
@@ -107,7 +124,100 @@ internal sealed class KeyboardPreview : Control
             Row("Shift:2.25 Z X C V B N M , . / Shift:1.75 ↑", 76,78,79,80,81,82,83,84,85,86,87,89,90),
             Row("Ctrl:1.25 Win:1.25 Alt:1.25 Space:6.25 Alt Fn Ctrl ← ↓ →", 95,96,97,98,99,100,103,104,105,106)
         };
+        for (int row = 0; row < rows.Length; row++)
+        foreach (var key in rows[row])
+            ledPositions[key.LightIndex] = new PointF(key.Start + key.Width / 2, row);
         frame.Tick += delegate { Invalidate(); };
+    }
+
+    internal void PressKey(int led)
+    {
+        if (!IsInteractive(Effect) || led < 0 || led >= ledPositions.Length || !ledPositions[led].HasValue) return;
+        double now = pressClock.Elapsed.TotalSeconds;
+        PointF position = ledPositions[led].Value;
+        var previous = presses.Count == 0 ? new PressGlow() : presses[presses.Count - 1];
+        bool connected = presses.Count > 0 && !position.Equals(previous.Position) && now - previous.Time <= .46;
+        if (presses.Count >= 40) presses.RemoveAt(0);
+        presses.Add(new PressGlow { Position = position, Time = now, Previous = previous.Position, Connected = connected });
+        Invalidate();
+    }
+
+    internal void ClearKeyEffects() { presses.Clear(); }
+
+    private static double SegmentDistance(PointF from, PointF to, double x, double y, double progress)
+    {
+        double dx = to.X - from.X, dy = (to.Y - from.Y) * 2.1;
+        double px = x - from.X, py = (y - from.Y) * 2.1;
+        double along = Math.Min(progress, Limit((px * dx + py * dy) / (dx * dx + dy * dy)));
+        double tailX = px - along * dx, tailY = py - along * dy;
+        return Math.Sqrt(tailX * tailX + tailY * tailY);
+    }
+
+    private double KeyGlow(double x, double y, double now, out Color color)
+    {
+        double trail = TrailMilliseconds / 1000.0;
+        double intensity = 0;
+        color = Color.Black;
+        foreach (var press in presses)
+        {
+            double age = now - press.Time;
+            double dx = x - press.Position.X, dy = (y - press.Position.Y) * 2.1;
+            double distance = Math.Sqrt(dx * dx + dy * dy);
+            double strength;
+            Color tint = Effect == TypingTrail || Effect == KeyAfterglow ? Color.MediumPurple :
+                Effect == KeyBurst ? Color.OrangeRed : Color.DeepSkyBlue;
+            if (Effect == TypingTrail)
+            {
+                double fade = Limit(1 - age / trail);
+                strength = SoftSpot(distance, 1.6) * fade;
+                if (press.Connected && fade > 0)
+                {
+                    double along = Limit(age * (2.2 + 2 * Speed));
+                    double line = SegmentDistance(press.Previous, press.Position, x, y, along);
+                    strength = Math.Max(strength, .82 * SoftSpot(line, 1.21) * fade);
+                }
+            }
+            else if (Effect == KeyAfterglow)
+                strength = distance < .1 ? Limit(1 - age / trail) : 0;
+            else
+            {
+                double travel = distance;
+                if (Effect == FingerLightning) travel = Math.Abs(dx) + .2 * Math.Abs(dy);
+                double behind = age - travel / (4.5 + 2.3 * Speed);
+                strength = behind < 0 ? .85 * SoftSpot(behind, .075) : Limit(1 - behind / trail);
+                if (Effect == KeyBurst)
+                {
+                    double axis = Math.Min(Math.Min(Math.Abs(dx), Math.Abs(dy)), Math.Abs(Math.Abs(dx) - Math.Abs(dy)) * .7);
+                    strength *= SoftSpot(axis, .86) * Limit(1 - distance / 8.8);
+                }
+                else if (Effect == RainbowImpact)
+                {
+                    strength *= .58 + .42 * Math.Pow(.5 + .5 * Math.Cos((distance - age * 9.5) * 1.5), 3);
+                    tint = Spectrum(distance * .76 - age * 3.2);
+                }
+                else if (Effect == FingerFireworks)
+                {
+                    double angle = Math.Atan2(dy, dx);
+                    double ray = Math.Pow(.5 + .5 * Math.Cos(angle * 6 + press.Position.X * .39), 4);
+                    double spark = .42 + .58 * Math.Pow(.5 + .5 * Math.Sin(distance * 1.9 - age * 8 + angle), 2);
+                    strength *= distance < .1 ? 1 : ray * spark * Limit(1 - distance / 11);
+                    tint = Mix(Spectrum(angle * 1.85 + press.Position.X * .44), Color.Gold, spark * .34);
+                }
+                else if (Effect == FingerLightning)
+                {
+                    double fork = Math.Sin(dx * 1.04 + press.Position.Y) * 1.2 + dx * .16;
+                    double firstBranch = SoftSpot(dy - fork, 1.05);
+                    double secondBranch = .55 * SoftSpot(dy + fork + dx * .11, .69);
+                    strength *= distance < .1 ? 1 : Math.Max(firstBranch, secondBranch);
+                    tint = Mix(Color.FromArgb(121, 111, 255), Color.FromArgb(187, 240, 255), firstBranch);
+                }
+                else strength *= .42 + .58 * Limit(1 - distance / 17);
+            }
+            if (strength <= intensity) continue;
+            intensity = strength;
+            color = CreativeAccent ?? tint;
+        }
+        return intensity;
     }
 
     private static Key[] Row(string definition, params int[] lightIndices)
@@ -147,6 +257,15 @@ internal sealed class KeyboardPreview : Control
             (int)(135 + 120 * Math.Cos(phase)),
             (int)(135 + 120 * Math.Cos(phase - 2.094)),
             (int)(135 + 120 * Math.Cos(phase + 2.094)));
+    }
+
+    private static Color AuroraLight(double x, int row, double t, Color? accent, out double amount)
+    {
+        double wave = .5 + .5 * Math.Cos(x * .58 - t * 3 + row * .48);
+        amount = Limit((wave - .22) / .78);
+        amount *= amount;
+        return Mix(accent ?? Color.FromArgb(40, 198, 220), Color.FromArgb(171, 105, 255),
+            .5 + .5 * Math.Cos(row - t + x * .25));
     }
 
     private static readonly string[] HeartShape = { "0110110", "1111111", "1111111", "0111110", "0001000" };
@@ -207,9 +326,7 @@ internal sealed class KeyboardPreview : Control
                 amount = pulse;
                 return Mix(CreativeAccent ?? Color.FromArgb(38, 237, 226), Color.FromArgb(239, 93, 255), AudioLevel);
             case Aurora:
-                amount = Limit((wave - .22) / .78);
-                amount *= amount;
-                return Mix(CreativeAccent ?? Color.FromArgb(40, 198, 220), Color.FromArgb(171, 105, 255), .5 + .5 * Math.Cos(row - t + x * .25));
+                return AuroraLight(x, row, t, CreativeAccent, out amount);
             case Orbit:
                 double angle = Math.Atan2(row - 2, (x - 8) / 3.4);
                 double ring = Limit(1 - Math.Abs(Math.Sqrt(Math.Pow((x - 8) / 3.4, 2) + Math.Pow(row - 2, 2)) - 1.85));
@@ -619,6 +736,22 @@ internal sealed class KeyboardPreview : Control
                 double halo = SoftSpot(eclipseDistance - (1.58 + AudioLevel * 1.45), .85);
                 amount = halo * AudioLevel;
                 return Mix(CreativeAccent ?? Color.FromArgb(255, 146, 68), Color.FromArgb(255, 235, 162), halo);
+            case NebulaDrift:
+                double cloudX = 7.9 + 5.5 * Math.Sin(t * .61);
+                double mistY = 2 + 1.0 * Math.Cos(t * .93 + x * .21);
+                double cloudGas = SoftSpot(x - cloudX, 4.8) * SoftSpot(row - mistY, 2.2);
+                double farGas = .44 * SoftSpot(x + cloudX - 15.6, 3.8) * SoftSpot(row + mistY - 3.9, 1.52);
+                amount = Math.Max(cloudGas, farGas);
+                return Mix(CreativeAccent ?? Color.FromArgb(163, 83, 255), Color.FromArgb(65, 237, 222), Limit(.35 + (x - cloudX) / 9));
+            case Starfield:
+                double twinkle = Math.Pow(.5 + .5 * Math.Cos(t * (1.0 + key.LightIndex % 7 * .18) + key.LightIndex * 2.39996), 12);
+                double starLife = Limit((Math.Sin(t * .41 + key.LightIndex * 1.28) - .12) / .88);
+                amount = twinkle * starLife;
+                return Mix(CreativeAccent ?? Color.FromArgb(111, 160, 255), Color.FromArgb(231, 248, 255), twinkle);
+            case NeonGradient:
+                double neon = .5 + .5 * Math.Sin(x * .49 - t * 1.88 + row * .71);
+                amount = Limit((neon - .29) / .71);
+                return Mix(CreativeAccent ?? Color.FromArgb(255, 61, 169), Color.FromArgb(48, 164, 255), Limit(x / 16 + .19 * Math.Sin(t)));
             case 0: amount = .25 + .75 * wave; break;
             case 1: amount = .16 + .8 * wave * wave; break;
             case 2: return shade;
@@ -666,11 +799,33 @@ internal sealed class KeyboardPreview : Control
                 frameData[offset + channel] = (byte)(frameData[offset + channel] * Brightness / 255);
             return frameData;
         }
+        bool interactive = IsInteractive(Effect);
+        double now = interactive ? pressClock.Elapsed.TotalSeconds : 0;
+        if (interactive)
+        {
+            double lifetime = 3 + TrailMilliseconds / 1000.0;
+            presses.RemoveAll(press => now - press.Time > lifetime);
+        }
         for (int row = 0; row < rows.Length; row++)
         foreach (var key in rows[row])
         {
             double amount;
-            var tint = Light(key, row, time, out amount);
+            Color tint;
+            if (interactive)
+            {
+                double x = key.Start + key.Width / 2;
+                amount = KeyGlow(x, row, now, out tint);
+                if (Effect == AuroraRipple)
+                {
+                    double ambient;
+                    Color baseTint = AuroraLight(x, row, time, null, out ambient);
+                    Color upper = Mix(Color.Black, tint, amount);
+                    Color lower = Mix(Color.Black, baseTint, ambient * .40);
+                    tint = Color.FromArgb(Math.Max(upper.R, lower.R), Math.Max(upper.G, lower.G), Math.Max(upper.B, lower.B));
+                    amount = 1;
+                }
+            }
+            else tint = Light(key, row, time, out amount);
             var rgb = Mix(Color.Black, tint, amount * (fullBrightness ? 1 : Brightness / 255.0));
             int index = key.LightIndex * 4;
             frameData[index] = rgb.R;
@@ -684,7 +839,7 @@ internal sealed class KeyboardPreview : Control
 #if DIAGNOSTICS
     internal void VerifyNewAnimations()
     {
-        for (int id = Butterfly; id <= MusicEclipse; id++)
+        foreach (int id in Enumerable.Range(Butterfly, CreativeNames.Length + Heart - Butterfly).Where(id => !IsInteractive(id)))
         {
             Effect = id;
             var samples = Enumerable.Range(0, 20).Select(step =>
@@ -758,6 +913,7 @@ internal sealed class LivePreviewOutput
 {
     private readonly KeyboardPreview preview;
     private Task session = Task.FromResult(0);
+    private TaskCompletionSource<bool> nextFrame;
     private bool stopRequested;
     internal bool IsActive { get { return !session.IsCompleted; } }
 #if DIAGNOSTICS
@@ -784,7 +940,13 @@ internal sealed class LivePreviewOutput
     internal Task Stop()
     {
         stopRequested = true;
+        Wake();
         return session;
+    }
+
+    internal void Wake()
+    {
+        if (nextFrame != null) nextFrame.TrySetResult(true);
     }
 
     private async Task StreamFrames()
@@ -802,6 +964,8 @@ internal sealed class LivePreviewOutput
                     int previousEffect = Int32.MinValue;
                     while (!stopRequested)
                     {
+                        var wake = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                        nextFrame = wake;
                         byte[] frame = preview.MakeFrame();
                         int renderedEffect = preview.Effect;
                         if (previous == null || renderedEffect != previousEffect || !frame.SequenceEqual(previous))
@@ -814,7 +978,7 @@ internal sealed class LivePreviewOutput
                             previous = frame;
                             previousEffect = renderedEffect;
                         }
-                        await Task.Delay(40);
+                        await Task.WhenAny(wake.Task, Task.Delay(40));
                     }
                 }
                 catch (Exception error) { failure = ExceptionDispatchInfo.Capture(error); }
@@ -827,6 +991,7 @@ internal sealed class LivePreviewOutput
             var failed = Failed;
             if (failed != null) failed(error);
         }
+        finally { nextFrame = null; }
     }
 }
 

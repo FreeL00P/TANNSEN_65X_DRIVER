@@ -52,14 +52,10 @@ internal sealed class Keyboard65X : IDisposable
         byte selectedId = 0;
         foreach (string path in interfaces)
         {
-            if (!path.StartsWith(@"\\?\hid#vid_5566&pid_000a&", StringComparison.OrdinalIgnoreCase)) continue;
+            if (!Is65XId(path)) continue;
             using (var candidate = CreateFileW(path, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero))
             {
-                if (candidate.IsInvalid) continue;
-                var product = new StringBuilder(128);
-                if (!HidD_GetProductString(candidate, product, product.Capacity * 2) ||
-                    !Regex.IsMatch(product.ToString(), @"(^|[^A-Z0-9])65X([^A-Z0-9]|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
-                    continue;
+                if (!MatchesProduct(candidate)) continue;
 
                 IntPtr data;
                 if (!HidD_GetPreparsedData(candidate, out data)) continue;
@@ -93,6 +89,57 @@ internal sealed class Keyboard65X : IDisposable
         }
         try { return new Keyboard65X(device, selectedId); }
         catch { device.Dispose(); throw; }
+    }
+
+    private static bool Is65XId(string path)
+    {
+        return path.StartsWith(@"\\?\hid#vid_5566&pid_000a&", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool MatchesProduct(SafeFileHandle handle)
+    {
+        if (handle.IsInvalid) return false;
+        var product = new StringBuilder(128);
+        return HidD_GetProductString(handle, product, product.Capacity * 2) &&
+            MatchesProductName(product.ToString());
+    }
+
+    private static bool MatchesProductName(string name)
+    {
+        return Regex.IsMatch(name, @"(^|[^A-Z0-9])65X([^A-Z0-9]|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    }
+
+    internal static bool MatchesRawInputDevice(string path)
+    {
+        if (!Is65XId(path)) return false;
+        using (var handle = CreateFileW(path, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero))
+            if (MatchesProduct(handle)) return true;
+
+        // The system can hold keyboard collections exclusively. Read the USB parent's product property instead.
+        int first = path.IndexOf('#'), second = path.IndexOf('#', first + 1);
+        if (second < 0) return false;
+        int third = path.IndexOf('#', second + 1);
+        if (third < 0) return false;
+        string instance = path.Substring(4, third - 4).Replace('#', '\\');
+        uint devnode;
+        if (CM_Locate_DevNodeW(out devnode, instance, 0) != 0) return false;
+        for (int depth = 0; depth < 3; depth++)
+        {
+            var id = new StringBuilder(256);
+            if (CM_Get_Device_IDW(devnode, id, id.Capacity, 0) == 0 &&
+                id.ToString().StartsWith(@"USB\VID_5566&PID_000A\", StringComparison.OrdinalIgnoreCase))
+            {
+                var key = new DevicePropertyKey { Format = new Guid("540b947e-8b40-45bc-a8a2-6a0b894cbda2"), Id = 4 };
+                var buffer = new byte[512];
+                uint size = (uint)buffer.Length, type;
+                return CM_Get_DevNode_PropertyW(devnode, ref key, out type, buffer, ref size, 0) == 0 &&
+                    type == 0x12 && size <= buffer.Length && MatchesProductName(Encoding.Unicode.GetString(buffer, 0, (int)size).TrimEnd('\0'));
+            }
+            uint parent;
+            if (CM_Get_Parent(out parent, devnode, 0) != 0) return false;
+            devnode = parent;
+        }
+        return false;
     }
 
     private async Task CompleteIo(Task io, int timeout)
@@ -304,6 +351,19 @@ internal sealed class Keyboard65X : IDisposable
         [FieldOffset(6)] public ushort OutputSize;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DevicePropertyKey { public Guid Format; public uint Id; }
+
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern uint CM_Locate_DevNodeW(out uint devnode, string instance, uint flags);
+    [DllImport("cfgmgr32.dll")]
+    private static extern uint CM_Get_Parent(out uint parent, uint devnode, uint flags);
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern uint CM_Get_Device_IDW(uint devnode, StringBuilder id, int length, uint flags);
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern uint CM_Get_DevNode_PropertyW(uint devnode, ref DevicePropertyKey key, out uint type,
+        [Out] byte[] buffer, ref uint length, uint flags);
+
     [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern int CM_Get_Device_Interface_List_SizeW(out int size, ref Guid type, string device, int flags);
     [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
@@ -340,6 +400,11 @@ internal sealed class LightingWindow : Form
     private readonly ComboBox modes = new ComboBox();
     private readonly TrackBar brightness = new TrackBar();
     private readonly TrackBar speed = new TrackBar();
+    private readonly TrackBar trailLength = new TrackBar();
+    private readonly Label trailValue = new Label();
+    private readonly Control trailRow;
+    private readonly RowStyle trailRowStyle;
+    private readonly KeyboardInput keyInput = new KeyboardInput();
     private readonly TrackBar audioSensitivity = new TrackBar();
     private readonly Label audioSensitivityValue = new Label();
     private readonly Control speedRow;
@@ -393,15 +458,19 @@ internal sealed class LightingWindow : Form
         StartPosition = FormStartPosition.CenterScreen;
         ClientSize = new Size(670, 595);
         MinimumSize = new Size(680, 635);
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(26, 18, 26, 15), ColumnCount = 1, RowCount = 11 };
-        foreach (int height in new[] { 41, 28, 148, 43, 45, 45, 42, 28, 45, 31 })
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(26, 18, 26, 15), ColumnCount = 1, RowCount = 12 };
+        foreach (int height in new[] { 41, 28, 148, 43, 45, 45 })
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
+        trailRowStyle = new RowStyle(SizeType.Absolute, 0);
+        layout.RowStyles.Add(trailRowStyle);
+        foreach (int height in new[] { 42, 28, 45, 31 }) layout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         Controls.Add(layout);
         layout.Controls.Add(new Label { Text = "键盘灯光", Font = new Font(Font.FontFamily, 21, FontStyle.Bold), AutoSize = true }, 0, 0);
         layout.Controls.Add(new Label { Text = "TANNSEN 65X  ·  USB 有线", AutoSize = true, ForeColor = Color.FromArgb(65, 91, 82) }, 0, 1);
         preview.Dock = DockStyle.Fill;
         preview.Margin = new Padding(0, 0, 0, 10);
+        preview.KeyClicked += TriggerLightingKey;
         layout.Controls.Add(preview, 0, 2);
         modes.DropDownStyle = ComboBoxStyle.DropDownList;
         modes.MaxDropDownItems = 20;
@@ -409,7 +478,7 @@ internal sealed class LightingWindow : Form
         categories.DropDownStyle = ComboBoxStyle.DropDownList;
         categories.AccessibleName = "灯效分类";
         categories.Items.AddRange(new object[] { "全部灯效", "板载灯效", "波纹光带", "追逐扫描",
-            "图案节日", "自然星空", "布局专属", "音乐律动", "我的灯效" });
+            "图案节日", "自然星空", "布局专属", "音乐律动", "按键互动", "我的灯效" });
         var effectControls = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1, Margin = new Padding(0, 0, 0, 8) };
         effectControls.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         effectControls.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 73));
@@ -446,6 +515,21 @@ internal sealed class LightingWindow : Form
         adjustments.Controls.Add(speedRow);
         adjustments.Controls.Add(sensitivityRow);
         layout.Controls.Add(adjustments, 0, 5);
+        trailLength.Minimum = 100;
+        trailLength.Maximum = 1800;
+        trailLength.SmallChange = 50;
+        trailLength.LargeChange = 200;
+        trailLength.Value = 700;
+        trailLength.TickStyle = TickStyle.None;
+        trailLength.AccessibleName = "拖尾时长";
+        trailValue.Text = FormatTrail(trailLength.Value);
+        trailLength.ValueChanged += delegate
+        {
+            trailValue.Text = FormatTrail(trailLength.Value);
+            PreviewDraft();
+        };
+        trailRow = Row("拖尾", trailLength, trailValue);
+        layout.Controls.Add(trailRow, 0, 6);
         palette.Dock = DockStyle.Fill;
         palette.WrapContents = false;
         palette.Margin = new Padding(0);
@@ -467,9 +551,9 @@ internal sealed class LightingWindow : Form
                 if (picker.ShowDialog(this) == DialogResult.OK) PickColor(picker.Color);
         };
         palette.Controls.Add(customColor);
-        layout.Controls.Add(palette, 0, 6);
+        layout.Controls.Add(palette, 0, 7);
         colorInfo.Dock = DockStyle.Fill;
-        layout.Controls.Add(colorInfo, 0, 7);
+        layout.Controls.Add(colorInfo, 0, 8);
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
         read.Click += async delegate { await Run(false); };
         off.Text = "暂时关灯";
@@ -485,11 +569,11 @@ internal sealed class LightingWindow : Form
             actions.Controls.Add(button);
         }
         apply.Click += async delegate { await Run(true); };
-        layout.Controls.Add(actions, 0, 8);
+        layout.Controls.Add(actions, 0, 9);
         status.Dock = DockStyle.Fill;
         status.Text = "正在查找键盘…";
-        layout.Controls.Add(status, 0, 9);
-        layout.Controls.Add(new Label { Text = "保存当前画面会把这一刻的配色写入键盘。动画需要软件播放。", AutoSize = true }, 0, 10);
+        layout.Controls.Add(status, 0, 10);
+        layout.Controls.Add(new Label { Text = "保存当前画面会把这一刻的配色写入键盘。动画需要软件播放。", AutoSize = true }, 0, 11);
         PopulateModes(EffectCategory.All, -1, false);
         categories.SelectedIndexChanged += async delegate
         {
@@ -563,6 +647,7 @@ internal sealed class LightingWindow : Form
         UpdateControls();
         PreviewDraft();
         UpdateAudio();
+        UpdateKeyInput();
     }
 
     private async Task OpenEditor()
@@ -578,6 +663,7 @@ internal sealed class LightingWindow : Form
         try
         {
             StopAudio();
+            StopKeyInput();
             await output.Stop();
             using (var window = new CustomEffectEditor(selected, SaveCustom))
             {
@@ -595,7 +681,7 @@ internal sealed class LightingWindow : Form
         {
             busy = false;
             UpdateControls();
-            if (saved != null || wasPlaying) { PreviewDraft(); UpdateAudio(); }
+            if (saved != null || wasPlaying) { PreviewDraft(); UpdateAudio(); UpdateKeyInput(); }
         }
     }
 
@@ -659,6 +745,7 @@ internal sealed class LightingWindow : Form
         preview.Effect = selection;
         preview.Brightness = selection < 0 ? 0 : brightness.Value;
         preview.Speed = speed.Value;
+        preview.TrailMilliseconds = trailLength.Value;
         preview.Tint = color;
         preview.CreativeAccent = creativeAccent;
         preview.SetCustom(SelectedCustom, selection == BoardStaticIndex ? library.BoardFrame ?? new EffectFrame() : null);
@@ -680,10 +767,17 @@ internal sealed class LightingWindow : Form
         {
             status.Text = CreativeSelected
                 ? "正在播放 " + KeyboardPreview.CreativeNames[selection - KeyboardPreview.Heart]
-                    + (KeyboardPreview.UsesAudio(selection) ? " · 随系统音量变化" : "")
+                    + (KeyboardPreview.UsesAudio(selection) ? " · 随系统音量变化"
+                        : KeyboardPreview.IsInteractive(selection) ? " · 按 65X 上的键触发" : "")
                 : SelectedCustom != null ? "正在播放 " + SelectedCustom.Name : "正在实体键盘实时预览。点击「应用到键盘」才会保存。";
             output.Start();
+            output.Wake();
         }
+    }
+
+    private static string FormatTrail(int milliseconds)
+    {
+        return (milliseconds / 1000.0).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + "s";
     }
 
     private void UpdateControls()
@@ -691,6 +785,7 @@ internal sealed class LightingWindow : Form
         bool editable = ready && !busy;
         int mode = SelectedEffect;
         bool music = KeyboardPreview.UsesAudio(mode);
+        bool interactive = KeyboardPreview.IsInteractive(mode);
         categories.Enabled = editable;
         modes.Enabled = editable && modes.Items.Count > 0;
         brightness.Enabled = off.Enabled = editable && mode >= 0;
@@ -701,11 +796,53 @@ internal sealed class LightingWindow : Form
         speed.Enabled = editable && mode >= 0 && mode != 4 && mode != 6 && mode != 8 && mode != BoardStaticIndex &&
             SelectedCustom == null && !music;
         audioSensitivity.Enabled = editable && music;
+        trailRowStyle.Height = interactive ? 45 : 0;
+        trailRow.Visible = interactive;
+        trailLength.Enabled = editable && interactive;
         palette.Enabled = editable && mode >= 0 && SelectedCustom == null && mode != BoardStaticIndex;
         read.Text = ready ? (SoftwareSelected ? "停止播放" : "撤销未应用") : "重新读取";
         read.Enabled = !busy;
         editor.Enabled = !busy;
         editor.Text = SelectedCustom != null ? "编辑自定义" : "自定义编辑器";
+    }
+
+    private void UpdateKeyInput()
+    {
+        if (!ready || busy || !KeyboardPreview.IsInteractive(SelectedEffect) || !IsHandleCreated)
+        {
+            StopKeyInput();
+            return;
+        }
+        try { keyInput.Start(Handle); }
+        catch (Win32Exception error) { status.Text = "无法接收 65X 按键：" + error.Message; }
+    }
+
+    private void StopKeyInput()
+    {
+        keyInput.Stop();
+        preview.ClearKeyEffects();
+    }
+
+    private void TriggerLightingKey(int led)
+    {
+        if (busy || !KeyboardPreview.IsInteractive(SelectedEffect)) return;
+        preview.PressKey(led);
+        output.Wake();
+    }
+
+    protected override void WndProc(ref Message message)
+    {
+        if (keyInput != null && keyInput.Active)
+        {
+            if (message.Msg == KeyboardInput.InputMessage)
+            {
+                int led = keyInput.GetPressedLed(message.LParam);
+                if (led >= 0) TriggerLightingKey(led);
+            }
+            else if (message.Msg == KeyboardInput.DeviceChangeMessage)
+                keyInput.DeviceChanged(message.LParam);
+        }
+        base.WndProc(ref message);
     }
 
     private void UpdateAudio()
@@ -762,6 +899,7 @@ internal sealed class LightingWindow : Form
         try
         {
             StopAudio();
+            StopKeyInput();
             await output.Stop();
             byte[] state = await Task.Run(async () =>
             {
@@ -814,6 +952,7 @@ internal sealed class LightingWindow : Form
         UpdateControls();
         status.Text = "正在恢复板载灯光…";
         StopAudio();
+        StopKeyInput();
         await output.Stop();
         busy = false;
         Close();
@@ -821,7 +960,7 @@ internal sealed class LightingWindow : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { StopAudio(); audioPoll.Dispose(); }
+        if (disposing) { StopAudio(); StopKeyInput(); audioPoll.Dispose(); }
         base.Dispose(disposing);
     }
 
@@ -894,6 +1033,13 @@ internal sealed class LightingWindow : Form
                     {
                         for (int retry = 0; !window.ready && retry < 80; retry++) await Task.Delay(50);
                         if (!window.ready) throw new InvalidOperationException(window.status.Text);
+                        var scanInput = new KeyboardInput();
+                        int matched = scanInput.Count65XSources();
+                        Console.WriteLine("Recognized {0} Raw Input keyboard collection(s) for the 65X.", matched);
+                        if (matched < 1 || scanInput.ApplyScan(0x11, 0) != 39 || scanInput.ApplyScan(0x11, 0) != -1 ||
+                            scanInput.ApplyScan(0x11, 1) != -1 || scanInput.ApplyScan(0x11, 0) != 39 ||
+                            scanInput.ApplyScan(0x48, 2) != 90 || scanInput.ApplyScan(0x48, 0) != -1)
+                            throw new InvalidOperationException("65X Raw Input source selection or LED scancode mapping failed.");
                         var listed = new HashSet<int>();
                         foreach (EffectCategory category in Enum.GetValues(typeof(EffectCategory)))
                         {
@@ -950,6 +1096,37 @@ internal sealed class LightingWindow : Form
                         window.read.PerformClick();
                         for (int retry = 0; window.busy && retry < 80; retry++) await Task.Delay(50);
                         if (!window.ready || window.preview.Brightness != before[12]) throw new InvalidOperationException("Undo failed.");
+                        window.categories.SelectedIndex = (int)EffectCategory.Interaction;
+                        int reactiveCount = Enumerable.Range(KeyboardPreview.Heart, KeyboardPreview.CreativeNames.Length).Count(KeyboardPreview.IsInteractive);
+                        if (window.modes.Items.Count != reactiveCount || !window.keyInput.Active || !window.trailLength.Enabled ||
+                            !window.speed.Enabled || window.audioSensitivity.Enabled)
+                            throw new InvalidOperationException("Interactive category did not enable speed, trail and Raw Input.");
+                        window.trailLength.Value = 1300;
+                        window.speed.Value = 4;
+                        window.brightness.Value = 255;
+                        window.PickColor(Color.Lime);
+                        window.TriggerLightingKey(39);
+                        window.TriggerLightingKey(60);
+                        for (int retry = 0; retry < 45; retry++)
+                        {
+                            var sent = window.output.LastSentFrame;
+                            if (window.output.LastSentEffect == KeyboardPreview.KeyRipple && sent != null && sent[39 * 4 + 1] > 0 && sent[60 * 4 + 1] > 0)
+                                break;
+                            await Task.Delay(25);
+                        }
+                        var reactive = window.output.LastSentFrame;
+                        if (window.preview.TrailMilliseconds != 1300 || window.preview.Speed != 4 || window.trailValue.Text != "1.30s" ||
+                            window.output.LastSentEffect != KeyboardPreview.KeyRipple || reactive == null ||
+                            reactive[39 * 4 + 1] == 0 || reactive[60 * 4 + 1] == 0 || reactive[39 * 4] != 0)
+                            throw new InvalidOperationException("Interactive LED frames were not acknowledged with the requested color.");
+                        using (var bitmap = new Bitmap(window.Width, window.Height))
+                        {
+                            window.DrawToBitmap(bitmap, new Rectangle(0, 0, window.Width, window.Height));
+                            bitmap.Save("work/key-interaction-test.png");
+                        }
+                        window.categories.SelectedIndex = (int)EffectCategory.All;
+                        window.SelectEffect(KeyboardPreview.Aurora);
+                        if (window.keyInput.Active) throw new InvalidOperationException("Raw Input remained active after leaving the interactive mode.");
                         window.PickColor(Colors[6]);
                         await Task.Delay(300);
                         window.brightness.Value = 96;
@@ -957,6 +1134,13 @@ internal sealed class LightingWindow : Form
                         {
                             int effect = KeyboardPreview.Heart + index;
                             window.SelectEffect(effect);
+                            if (KeyboardPreview.IsInteractive(effect))
+                            {
+                                window.TriggerLightingKey(64);
+                                var pressed = window.preview.MakeFrame();
+                                if (pressed[64 * 4] == 0 && pressed[64 * 4 + 1] == 0 && pressed[64 * 4 + 2] == 0)
+                                    throw new InvalidOperationException("Interactive effect did not light its trigger key.");
+                            }
                             if (!window.apply.Enabled || window.apply.Text != "保存当前画面" ||
                                 window.read.Text != "停止播放" || window.preview.Effect != effect)
                                 throw new InvalidOperationException("Creative effect was not selected from the main window.");
@@ -976,7 +1160,7 @@ internal sealed class LightingWindow : Form
                 };
                 Application.Run(window);
             }
-            if (failure != null) throw failure;
+            if (failure != null) { Console.Error.WriteLine(failure.GetType().Name + ": " + failure.Message); return 1; }
             using (var device = Keyboard65X.Open())
             {
                 var after = device.Read().GetAwaiter().GetResult();
