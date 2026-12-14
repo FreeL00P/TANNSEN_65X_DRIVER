@@ -448,6 +448,15 @@ internal sealed class LightingWindow : Form
     private MusicSwitchSettings musicSettings;
     private bool autoMusicActive, autoMusicPending, editingMusicSettings, autoMusicPaused, autoMusicMuted;
     private Color? autoMusicAccent;
+    private MusicPreviewDraft musicReturnDraft;
+    private sealed class MusicPreviewDraft
+    {
+        internal int Effect, Brightness, Speed, Trail;
+        internal EffectCategory Category;
+        internal Color Color;
+        internal Color? Accent;
+        internal bool ColorChanged, SpeedChanged, WasPlaying;
+    }
     private float lastAudioPeak, previousAudioLevel;
     private SystemAudioLevel audio;
     private Color? creativeAccent;
@@ -457,7 +466,6 @@ internal sealed class LightingWindow : Form
     private int currentMode;
     private static readonly int BoardStaticIndex = KeyboardPreview.Heart + KeyboardPreview.CreativeNames.Length;
     private int SelectedEffect { get { var choice = modes.SelectedItem as EffectOption; return choice == null ? -1 : choice.Id; } }
-    private int EffectiveEffect { get { return autoMusicActive ? MusicEffectId : SelectedEffect; } }
     private int MusicEffectId
     {
         get
@@ -617,8 +625,7 @@ internal sealed class LightingWindow : Form
         var customColor = new Button { Text = "更多颜色", Width = 108, Height = 33 };
         customColor.Click += delegate
         {
-            Color initialColor = autoMusicActive ? autoMusicAccent ?? Color.White :
-                CreativeSelected ? creativeAccent ?? Color.White : color;
+            Color initialColor = CreativeSelected ? (autoMusicActive ? autoMusicAccent : creativeAccent) ?? Color.White : color;
             using (var picker = new ColorDialog { Color = initialColor, FullOpen = true })
                 if (picker.ShowDialog(this) == DialogResult.OK) PickColor(picker.Color);
         };
@@ -632,7 +639,6 @@ internal sealed class LightingWindow : Form
             if (autoMusicActive)
             {
                 autoMusicPaused = true;
-                autoMusicActive = false;
                 await ResumeAfterAutoMusic();
             }
             else
@@ -717,7 +723,8 @@ internal sealed class LightingWindow : Form
     private void PopulateModes(EffectCategory category, int preferred, bool selectFirst)
     {
         int previous = SelectedEffect;
-        var choices = AllEffects().Where(option => category == EffectCategory.All || CategoryOf(option.Id) == category).ToArray();
+        var choices = AllEffects().Where(option => (category == EffectCategory.All || CategoryOf(option.Id) == category) &&
+            (!autoMusicActive || option.Id != BoardStaticIndex || library.BoardFrame != null)).ToArray();
         int index = Array.FindIndex(choices, option => option.Id == preferred);
         if (index < 0 && choices.Length > 0 && selectFirst) index = 0;
         loadingChoices = true;
@@ -742,7 +749,7 @@ internal sealed class LightingWindow : Form
 
     private void EffectSelectionChanged()
     {
-        creativeAccent = null;
+        if (!autoMusicActive) creativeAccent = null;
         UpdateControls();
         PreviewDraft();
         UpdateAudio();
@@ -782,10 +789,11 @@ internal sealed class LightingWindow : Form
                 if (dialog.ShowDialog(this) != DialogResult.OK) return;
                 dialog.Settings.Save(musicSettingsPath);
                 bool wasActive = autoMusicActive;
-                autoMusicActive = autoMusicPaused = false;
+                autoMusicPaused = false;
                 musicSilence.Reset();
+                if (wasActive) await ResumeAfterAutoMusic();
                 musicSettings = dialog.Settings;
-                if (ready && (musicSettings.Enabled || wasActive)) await ResumeAfterAutoMusic();
+                if (ready && !aiMode && musicSettings.Enabled) await RestoreMusicDefault();
                 UpdateMusicMonitor();
             }
         }
@@ -1035,9 +1043,18 @@ internal sealed class LightingWindow : Form
             if (autoMusicPaused) return;
             if (!autoMusicActive)
             {
+                musicReturnDraft = new MusicPreviewDraft
+                {
+                    Category = (EffectCategory)categories.SelectedIndex, Effect = SelectedEffect,
+                    Brightness = brightness.Value, Speed = speed.Value, Trail = trailLength.Value,
+                    Color = color, Accent = creativeAccent, ColorChanged = colorChanged, SpeedChanged = speedChanged,
+                    WasPlaying = aiMode ? resumeAiDraft : output.IsActive
+                };
                 autoMusicActive = true;
                 autoMusicMuted = false;
                 autoMusicAccent = null;
+                PopulateModes(EffectCategory.Audio, MusicEffectId, true);
+                if (brightness.Value == 0) brightness.Value = 255;
                 UpdateControls();
                 PreviewDraft();
                 UpdateAudio();
@@ -1049,7 +1066,6 @@ internal sealed class LightingWindow : Form
             autoMusicPaused = false;
             if (autoMusicActive)
             {
-                autoMusicActive = false;
                 await ResumeAfterAutoMusic();
             }
         }
@@ -1058,9 +1074,26 @@ internal sealed class LightingWindow : Form
 
     private async Task ResumeAfterAutoMusic()
     {
-        if (!aiMode) { await RestoreMusicDefault(); return; }
-        UpdateControls();
-        PreviewDraft();
+        var draft = musicReturnDraft;
+        autoMusicActive = false;
+        musicReturnDraft = null;
+        if (draft == null) return;
+        busy = true;
+        try
+        {
+            PopulateModes(draft.Category, draft.Effect, false);
+            brightness.Value = draft.Brightness;
+            speed.Value = draft.Speed;
+            trailLength.Value = draft.Trail;
+            color = draft.Color;
+            creativeAccent = draft.Accent;
+            colorChanged = draft.ColorChanged;
+            speedChanged = draft.SpeedChanged;
+            if (!aiMode && !draft.WasPlaying) await output.Stop();
+        }
+        finally { busy = false; UpdateControls(); }
+        PreviewDraft(aiMode || draft.WasPlaying);
+        if (!aiMode && !draft.WasPlaying) status.Text = "音乐律动已结束，已恢复板载灯效。";
         UpdateAudio();
         UpdateKeyInput();
     }
@@ -1142,7 +1175,7 @@ internal sealed class LightingWindow : Form
 
     private void PickColor(Color picked)
     {
-        if (autoMusicActive)
+        if (autoMusicActive && CreativeSelected)
         {
             autoMusicAccent = picked;
             PreviewDraft();
@@ -1175,16 +1208,16 @@ internal sealed class LightingWindow : Form
             if (allowOutput) { EnsureAiOutput(DateTime.UtcNow); output.Wake(); }
             return;
         }
-        int selection = EffectiveEffect;
+        int selection = SelectedEffect;
         bool creative = KeyboardPreview.IsCreative(selection);
         preview.Effect = selection;
         int draftBrightness = selection < 0 ? 0 : brightness.Value;
-        preview.Brightness = autoMusicActive ? (autoMusicMuted ? 0 : draftBrightness == 0 ? 255 : draftBrightness) : draftBrightness;
+        preview.Brightness = autoMusicActive && autoMusicMuted ? 0 : draftBrightness;
         preview.Speed = speed.Value;
         preview.TrailMilliseconds = trailLength.Value;
         preview.Tint = color;
         preview.CreativeAccent = autoMusicActive ? autoMusicAccent : creativeAccent;
-        preview.SetCustom(autoMusicActive ? null : SelectedCustom, selection == BoardStaticIndex ? library.BoardFrame ?? new EffectFrame() : null);
+        preview.SetCustom(SelectedCustom, selection == BoardStaticIndex ? library.BoardFrame ?? new EffectFrame() : null);
         preview.Invalidate();
         Color? activeColor = creative ? preview.CreativeAccent : CanColor(selection) ? (Color?)color : null;
         int colorIndex = activeColor.HasValue ? Array.FindIndex(Colors, swatch => swatch.ToArgb() == activeColor.Value.ToArgb()) : -1;
@@ -1201,7 +1234,7 @@ internal sealed class LightingWindow : Form
         }
         if (allowOutput && ready && !busy && selection >= 0 && (selection != BoardStaticIndex || library.BoardFrame != null))
         {
-            status.Text = autoMusicActive ? "音乐自动切换 · " + KeyboardPreview.CreativeNames[selection - KeyboardPreview.Heart] :
+            status.Text = autoMusicActive ? "音乐自动切换 · " + modes.SelectedItem :
                 CreativeSelected
                 ? "正在播放 " + KeyboardPreview.CreativeNames[selection - KeyboardPreview.Heart]
                     + (KeyboardPreview.UsesAudio(selection) ? " · 随系统音量变化"
@@ -1221,14 +1254,14 @@ internal sealed class LightingWindow : Form
     {
         bool editable = ready && !busy && !ShowingAiLighting;
         int mode = SelectedEffect;
-        bool music = !ShowingAiLighting && KeyboardPreview.UsesAudio(EffectiveEffect);
-        bool interactive = !aiMode && KeyboardPreview.IsInteractive(EffectiveEffect);
-        categories.Enabled = editable && !autoMusicActive;
-        modes.Enabled = editable && !autoMusicActive && modes.Items.Count > 0;
-        brightness.Enabled = editable && mode >= 0 && !autoMusicActive;
+        bool music = !ShowingAiLighting && KeyboardPreview.UsesAudio(mode);
+        bool interactive = !ShowingAiLighting && KeyboardPreview.IsInteractive(mode);
+        categories.Enabled = editable;
+        modes.Enabled = editable && modes.Items.Count > 0;
+        brightness.Enabled = editable && mode >= 0;
         off.Enabled = editable && (autoMusicActive || mode >= 0);
         off.Text = autoMusicActive && autoMusicMuted ? "恢复律动亮度" : "暂时关灯";
-        apply.Text = SoftwareSelected ? "保存当前画面" : "应用到键盘";
+        apply.Text = autoMusicActive ? "实时预览中" : SoftwareSelected ? "保存当前画面" : "应用到键盘";
         apply.Enabled = editable && mode >= 0 && !autoMusicActive;
         speedRow.Visible = !music;
         sensitivityRow.Visible = music;
@@ -1238,7 +1271,7 @@ internal sealed class LightingWindow : Form
         trailRowStyle.Height = interactive ? 45 : 0;
         trailRow.Visible = interactive;
         trailLength.Enabled = editable && interactive;
-        palette.Enabled = editable && (autoMusicActive || mode >= 0 && SelectedCustom == null && mode != BoardStaticIndex);
+        palette.Enabled = editable && mode >= 0 && SelectedCustom == null && mode != BoardStaticIndex;
         read.Text = autoMusicActive ? "本次停止律动" : ready ? (SoftwareSelected ? "停止播放" : "撤销未应用") : "重新读取";
         read.Enabled = !busy && (!aiMode || !ready || autoMusicActive);
         editor.Enabled = !busy && !aiMode && !autoMusicActive;
@@ -1250,7 +1283,7 @@ internal sealed class LightingWindow : Form
 
     private void UpdateKeyInput()
     {
-        if (aiMode || !ready || busy || !KeyboardPreview.IsInteractive(EffectiveEffect) || !IsHandleCreated)
+        if (ShowingAiLighting || !ready || busy || !KeyboardPreview.IsInteractive(SelectedEffect) || !IsHandleCreated)
         {
             StopKeyInput();
             return;
@@ -1267,7 +1300,7 @@ internal sealed class LightingWindow : Form
 
     private void TriggerLightingKey(int led)
     {
-        if (busy || !KeyboardPreview.IsInteractive(EffectiveEffect)) return;
+        if (busy || !KeyboardPreview.IsInteractive(SelectedEffect)) return;
         preview.PressKey(led);
         output.Wake();
     }
