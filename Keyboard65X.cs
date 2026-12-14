@@ -440,6 +440,7 @@ internal sealed class LightingWindow : Form
     private AiLightProfile aiProfile;
     private AiStateStyle aiEditorStyle;
     private AiPhase aiEditorPhase;
+    private bool ShowingAiLighting { get { return aiEditorStyle != null || aiMode && !autoMusicActive; } }
     private DateTime aiRetryAfter;
     private string aiOutputError;
     private readonly Stopwatch musicSilence = new Stopwatch();
@@ -498,7 +499,7 @@ internal sealed class LightingWindow : Form
         output = new LivePreviewOutput(preview);
         output.Failed += error =>
         {
-            if (aiMode)
+            if (ShowingAiLighting)
             {
                 aiOutputError = error.Message;
                 aiRetryAfter = DateTime.UtcNow.AddSeconds(2);
@@ -632,7 +633,7 @@ internal sealed class LightingWindow : Form
             {
                 autoMusicPaused = true;
                 autoMusicActive = false;
-                await RestoreMusicDefault();
+                await ResumeAfterAutoMusic();
             }
             else
             {
@@ -784,7 +785,7 @@ internal sealed class LightingWindow : Form
                 autoMusicActive = autoMusicPaused = false;
                 musicSilence.Reset();
                 musicSettings = dialog.Settings;
-                if (ready && (musicSettings.Enabled || wasActive)) await RestoreMusicDefault();
+                if (ready && (musicSettings.Enabled || wasActive)) await ResumeAfterAutoMusic();
                 UpdateMusicMonitor();
             }
         }
@@ -794,7 +795,7 @@ internal sealed class LightingWindow : Form
 
     private void UpdateMusicMonitor()
     {
-        appAudioPoll.Enabled = !aiMode && musicSettings.Enabled && musicSettings.Apps.Any(app => app.Enabled);
+        appAudioPoll.Enabled = musicSettings.Enabled && musicSettings.Apps.Any(app => app.Enabled);
     }
 
     private async Task ConfigureAi()
@@ -841,12 +842,12 @@ internal sealed class LightingWindow : Form
 
     private async Task PollAiClients()
     {
-        if (!aiClientPoll.Enabled || IsDisposed || busy || closingPreview || editingAiSettings || checkingAiClients || switchingAi) return;
+        if (!aiClientPoll.Enabled || IsDisposed || busy || closingPreview || editingAiSettings || editingMusicSettings || checkingAiClients || switchingAi) return;
         checkingAiClients = true;
         try
         {
             var clients = await Task.Run(() => AiClientWatch.Detect());
-            if (IsDisposed || !aiClientPoll.Enabled || busy || closingPreview || editingAiSettings || switchingAi) return;
+            if (IsDisposed || !aiClientPoll.Enabled || busy || closingPreview || editingAiSettings || editingMusicSettings || switchingAi) return;
             aiClientsPresent = aiClientPresence.Observe(clients, DateTime.UtcNow);
             if (aiMode != (manualAi || aiClientsPresent)) await ApplyAiPreference();
         }
@@ -879,8 +880,7 @@ internal sealed class LightingWindow : Form
             aiActivity = new AiActivity();
             resumeAiDraft = output.IsActive && !autoMusicActive;
             restoreAfterAi = autoMusicActive;
-            autoMusicActive = false;
-            StopAudio();
+            if (!autoMusicActive) StopAudio();
             StopKeyInput();
             aiMode = true;
             aiPhase = AiPhase.Idle;
@@ -893,8 +893,11 @@ internal sealed class LightingWindow : Form
         {
             aiMode = false;
             StopAiMonitor();
-            if (ready && restoreAfterAi) await RestoreMusicDefault();
-            else if (!resumeAiDraft) await Run(false);
+            if (!autoMusicActive)
+            {
+                if (ready && restoreAfterAi) await RestoreMusicDefault();
+                else if (!resumeAiDraft) await Run(false);
+            }
         }
         else if (!enabled) return;
 
@@ -904,8 +907,8 @@ internal sealed class LightingWindow : Form
         else if (!detectCodexTurns) codexTurns = null;
         UpdateMusicMonitor();
         UpdateControls();
-        if (aiMode || resumeAiDraft) PreviewDraft();
-        UpdateAudio();
+        if (aiMode || resumeAiDraft || autoMusicActive) PreviewDraft();
+        if (!autoMusicActive) UpdateAudio();
         UpdateKeyInput();
     }
 
@@ -927,14 +930,14 @@ internal sealed class LightingWindow : Form
         {
             aiPhase = phase;
             aiClient = client;
-            if (aiEditorStyle == null)
+            if (aiEditorStyle == null && !autoMusicActive)
             {
                 preview.SetAiStatus(phase, client, aiProfile.For(phase));
                 preview.Invalidate();
                 output.Wake();
             }
         }
-        if (busy || closingPreview) return;
+        if (busy || closingPreview || !ShowingAiLighting) return;
         EnsureAiOutput(now);
         status.Text = AiStatusText();
     }
@@ -1008,7 +1011,7 @@ internal sealed class LightingWindow : Form
 
     private async Task PollMusicApps()
     {
-        if (aiMode || aiEditorStyle != null || autoMusicPending || busy || !ready || closingPreview || editingMusicSettings) return;
+        if (aiEditorStyle != null || autoMusicPending || busy || !ready || closingPreview || editingMusicSettings || switchingAi) return;
         var settings = musicSettings;
         autoMusicPending = true;
         try
@@ -1017,7 +1020,8 @@ internal sealed class LightingWindow : Form
             float peak;
             try { peak = await Task.Run(() => AppAudioMeter.Sample(apps)); }
             catch (COMException) { peak = 0; }
-            if (IsDisposed || aiMode || aiEditorStyle != null || busy || closingPreview || editingMusicSettings || !ReferenceEquals(settings, musicSettings)) return;
+            catch (InvalidComObjectException) { peak = 0; }
+            if (IsDisposed || aiEditorStyle != null || busy || closingPreview || editingMusicSettings || switchingAi || !ReferenceEquals(settings, musicSettings)) return;
             await UpdateMusicPlayback(peak);
         }
         finally { autoMusicPending = false; }
@@ -1046,10 +1050,19 @@ internal sealed class LightingWindow : Form
             if (autoMusicActive)
             {
                 autoMusicActive = false;
-                await RestoreMusicDefault();
+                await ResumeAfterAutoMusic();
             }
         }
         if (autoMusicActive) SetAudioLevel(peak, false);
+    }
+
+    private async Task ResumeAfterAutoMusic()
+    {
+        if (!aiMode) { await RestoreMusicDefault(); return; }
+        UpdateControls();
+        PreviewDraft();
+        UpdateAudio();
+        UpdateKeyInput();
     }
 
     private async Task OpenEditor()
@@ -1149,7 +1162,7 @@ internal sealed class LightingWindow : Form
 
     private void PreviewDraft(bool allowOutput = true)
     {
-        if (aiMode || aiEditorStyle != null)
+        if (ShowingAiLighting)
         {
             preview.Effect = KeyboardPreview.AiStatusEffect;
             preview.SetCustom(null, null);
@@ -1206,9 +1219,9 @@ internal sealed class LightingWindow : Form
 
     private void UpdateControls()
     {
-        bool editable = ready && !busy && !aiMode;
+        bool editable = ready && !busy && !ShowingAiLighting;
         int mode = SelectedEffect;
-        bool music = !aiMode && KeyboardPreview.UsesAudio(EffectiveEffect);
+        bool music = !ShowingAiLighting && KeyboardPreview.UsesAudio(EffectiveEffect);
         bool interactive = !aiMode && KeyboardPreview.IsInteractive(EffectiveEffect);
         categories.Enabled = editable && !autoMusicActive;
         modes.Enabled = editable && !autoMusicActive && modes.Items.Count > 0;
@@ -1227,9 +1240,9 @@ internal sealed class LightingWindow : Form
         trailLength.Enabled = editable && interactive;
         palette.Enabled = editable && (autoMusicActive || mode >= 0 && SelectedCustom == null && mode != BoardStaticIndex);
         read.Text = autoMusicActive ? "本次停止律动" : ready ? (SoftwareSelected ? "停止播放" : "撤销未应用") : "重新读取";
-        read.Enabled = !busy && (!aiMode || !ready);
+        read.Enabled = !busy && (!aiMode || !ready || autoMusicActive);
         editor.Enabled = !busy && !aiMode && !autoMusicActive;
-        musicSettingsButton.Enabled = !busy && !aiMode;
+        musicSettingsButton.Enabled = !busy;
         aiSettingsButton.Text = aiMode ? "AI 状态灯开启" : "AI 状态灯";
         aiSettingsButton.Enabled = !busy;
         editor.Text = SelectedCustom != null ? "编辑自定义" : "自定义编辑器";

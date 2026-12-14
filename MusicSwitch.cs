@@ -246,8 +246,8 @@ internal sealed class MusicSwitchDialog : Form
             Settings = new MusicSwitchSettings
             {
                 Enabled = enabled.Checked,
-                DefaultEffect = (string)fallback.SelectedValue,
-                MusicEffect = (string)music.SelectedValue,
+                DefaultEffect = ((KeyValuePair<string, string>)fallback.SelectedItem).Key,
+                MusicEffect = ((KeyValuePair<string, string>)music.SelectedItem).Key,
                 Apps = apps.Items.Cast<MusicApp>().Select((app, index) =>
                     new MusicApp { Name = app.Name, Path = app.Path, Enabled = apps.GetItemChecked(index) }).ToList()
             };
@@ -265,10 +265,9 @@ internal sealed class MusicSwitchDialog : Form
     private static void FillChoices(ComboBox box, IEnumerable<KeyValuePair<string, string>> items, string key)
     {
         box.DisplayMember = "Value";
-        box.ValueMember = "Key";
-        box.DataSource = items.ToList();
-        box.SelectedValue = key;
-        if (box.SelectedIndex < 0) box.SelectedIndex = 0;
+        var choices = items.ToArray();
+        box.Items.AddRange(choices.Cast<object>().ToArray());
+        box.SelectedIndex = Math.Max(0, Array.FindIndex(choices, item => item.Key == key));
     }
 
     private static void AddFull(TableLayoutPanel layout, Control control, int row)
@@ -296,6 +295,8 @@ internal static class AppAudioMeter
                 IEndpoint endpoint;
                 if (devices.Item(index, out endpoint) < 0) continue;
                 try { peak = Math.Max(peak, SampleEndpoint(endpoint, apps, paths)); }
+                catch (COMException) { }
+                catch (InvalidComObjectException) { }
                 finally { Marshal.ReleaseComObject(endpoint); }
             }
             return peak;
