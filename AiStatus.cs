@@ -582,6 +582,7 @@ internal sealed partial class AiStatusDialog : Form
         };
         AcceptButton = save;
         CancelButton = cancel;
+        LightingTheme.StyleDialog(this, save);
     }
 
     private void AddClient(TableLayoutPanel layout, string client, string title, int row)

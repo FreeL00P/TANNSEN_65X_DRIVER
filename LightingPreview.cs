@@ -81,7 +81,7 @@ internal sealed partial class KeyboardPreview : Control
     private readonly PointF?[] ledPositions = new PointF?[109];
     private readonly Stopwatch pressClock = Stopwatch.StartNew();
     private readonly List<PressGlow> presses = new List<PressGlow>();
-    private readonly Font keyFont = new Font("Segoe UI", 7.5f);
+    private readonly Font keyFont = new Font("Segoe UI Semibold", 8.0f);
     private CustomEffect custom;
     private EffectFrame singleFrame;
     internal event Action<int> KeyClicked;
@@ -865,7 +865,7 @@ internal sealed partial class KeyboardPreview : Control
     }
 #endif
 
-    private float KeyUnit { get { return Math.Min((ClientSize.Width - 12) / 16.25f, (ClientSize.Height - 10) / 5f); } }
+    private float KeyUnit { get { return Math.Min((ClientSize.Width - 37) / 16.25f, (ClientSize.Height - 31) / 5f); } }
 
     protected override void OnMouseDown(MouseEventArgs e)
     {
@@ -886,27 +886,45 @@ internal sealed partial class KeyboardPreview : Control
     {
         base.OnPaint(e);
         var g = e.Graphics;
-        g.Clear(Color.FromArgb(229, 237, 234));
+        g.Clear(Parent == null ? LightingTheme.Page : Parent.BackColor);
         float unit = KeyUnit;
         if (unit < 3) return;
-        g.TranslateTransform((ClientSize.Width - unit * 16.25f) / 2, (ClientSize.Height - unit * 5) / 2);
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        using (var brush = new SolidBrush(Color.Black))
-        using (var text = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.None })
+        var surface = new RectangleF(0, 0, ClientSize.Width, ClientSize.Height);
+        using (var backdrop = new LinearGradientBrush(surface, Color.FromArgb(29, 39, 68), Color.FromArgb(14, 20, 37), 32))
+        using (var stage = LightingTheme.Rounded(surface, 15))
+            g.FillPath(backdrop, stage);
+        g.TranslateTransform((ClientSize.Width - unit * 16.25f) / 2, (ClientSize.Height - unit * 5) / 2);
+        var tray = new RectangleF(-8, -8, unit * 16.25f + 16, unit * 5 + 16);
+        using (var shell = LightingTheme.Rounded(tray, 12))
+        using (var shellFill = new SolidBrush(Color.FromArgb(13, 20, 38)))
+        using (var shellEdge = new Pen(Color.FromArgb(60, 72, 105)))
         {
-            var background = Color.FromArgb(29, 45, 46);
+            g.FillPath(shellFill, shell);
+            g.DrawPath(shellEdge, shell);
+        }
+        using (var brush = new SolidBrush(Color.Black))
+        using (var rim = new Pen(Color.FromArgb(65, 78, 110)))
+        using (var text = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
+        {
+            var background = Color.FromArgb(35, 45, 70);
             var colors = MakeFrame();
             for (int row = 0; row < rows.Length; row++)
             foreach (var key in rows[row])
             {
                 int led = key.LightIndex * 4;
                 var fill = Color.FromArgb(Math.Max(background.R, colors[led]), Math.Max(background.G, colors[led + 1]), Math.Max(background.B, colors[led + 2]));
-                var box = new RectangleF(key.Start * unit + 2, row * unit + 2, key.Width * unit - 4, unit - 4);
-                brush.Color = fill;
-                g.FillRectangle(brush, box);
+                var box = new RectangleF(key.Start * unit + 2, row * unit + 1.5f, key.Width * unit - 4, unit - 4);
+                using (var cap = LightingTheme.Rounded(box, Math.Min(4.5f, unit * .15f)))
+                {
+                    brush.Color = fill;
+                    g.FillPath(brush, cap);
+                    rim.Color = Color.FromArgb(Math.Max(64, (int)fill.R), Math.Max(75, (int)fill.G), Math.Max(105, (int)fill.B));
+                    g.DrawPath(rim, cap);
+                }
                 if (unit >= 19)
                 {
-                    brush.Color = fill.R * .2126 + fill.G * .7152 + fill.B * .0722 > 136 ? Color.FromArgb(16, 28, 31) : Color.WhiteSmoke;
+                    brush.Color = fill.R * .2126 + fill.G * .7152 + fill.B * .0722 > 139 ? LightingTheme.Ink : Color.FromArgb(236, 241, 255);
                     g.DrawString(key.Name, keyFont, brush, box, text);
                 }
             }

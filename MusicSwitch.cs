@@ -216,6 +216,7 @@ internal sealed class MusicSwitchDialog : Form
         AddFull(layout, actions, 7);
         AcceptButton = save;
         CancelButton = cancel;
+        LightingTheme.StyleDialog(this, save);
         scan.Click += async delegate
         {
             scan.Enabled = false;

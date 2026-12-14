@@ -522,33 +522,62 @@ internal sealed class LightingWindow : Form
         aiSettingsButton.Click += async delegate { await ConfigureAi(); };
         musicSettingsButton.Click += async delegate { await ConfigureMusicSwitch(); };
         Font = new Font("Microsoft YaHei UI", 10);
-        BackColor = Color.FromArgb(246, 248, 247);
-        ForeColor = Color.FromArgb(25, 47, 41);
+        LightingTheme.Window(this);
         AutoScaleMode = AutoScaleMode.Font;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(670, 595);
-        MinimumSize = new Size(680, 635);
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(26, 18, 26, 15), ColumnCount = 1, RowCount = 12 };
-        foreach (int height in new[] { 41, 28, 148, 43, 45, 45 })
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
-        trailRowStyle = new RowStyle(SizeType.Absolute, 0);
-        layout.RowStyles.Add(trailRowStyle);
-        foreach (int height in new[] { 42, 28, 45, 31 }) layout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
+        ClientSize = new Size(865, 668);
+        MinimumSize = new Size(760, 695);
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(24, 18, 24, 16), ColumnCount = 1, RowCount = 5 };
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 74));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 198));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 55));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 61));
         Controls.Add(layout);
         var heading = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, Margin = new Padding(0) };
         heading.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         heading.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         heading.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        heading.Controls.Add(new Label { Text = "键盘灯光", Font = new Font(Font.FontFamily, 21, FontStyle.Bold), AutoSize = true }, 0, 0);
+        var deviceTitle = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = new Padding(0) };
+        deviceTitle.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
+        deviceTitle.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
+        deviceTitle.Controls.Add(new Label { Text = "键盘灯光", Font = new Font(Font.FontFamily, 23, FontStyle.Bold), AutoSize = true, Margin = new Padding(0) }, 0, 0);
+        deviceTitle.Controls.Add(new Label { Text = "TANNSEN 65X  ·  USB 有线", AutoSize = true, ForeColor = LightingTheme.Muted, Margin = new Padding(1, 3, 0, 0) }, 0, 1);
+        heading.Controls.Add(deviceTitle, 0, 0);
+        foreach (var shortcut in new[] { musicSettingsButton, aiSettingsButton })
+        {
+            LightingTheme.Button(shortcut);
+            shortcut.Padding = new Padding(10, 3, 10, 3);
+            shortcut.MinimumSize = new Size(113, 34);
+        }
         heading.Controls.Add(musicSettingsButton, 1, 0);
         heading.Controls.Add(aiSettingsButton, 2, 0);
         layout.Controls.Add(heading, 0, 0);
-        layout.Controls.Add(new Label { Text = "TANNSEN 65X  ·  USB 有线", AutoSize = true, ForeColor = Color.FromArgb(65, 91, 82) }, 0, 1);
         preview.Dock = DockStyle.Fill;
-        preview.Margin = new Padding(0, 0, 0, 10);
+        preview.Margin = new Padding(0, 0, 0, 14);
         preview.KeyClicked += TriggerLightingKey;
-        layout.Controls.Add(preview, 0, 2);
+        layout.Controls.Add(preview, 0, 1);
+        var controls = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Margin = new Padding(0) };
+        controls.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 62));
+        controls.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 38));
+        var settingsCard = new LightingCard { Margin = new Padding(0, 0, 7, 0) };
+        var colorCard = new LightingCard { Margin = new Padding(7, 0, 0, 0) };
+        controls.Controls.Add(settingsCard, 0, 0);
+        controls.Controls.Add(colorCard, 1, 0);
+        layout.Controls.Add(controls, 0, 2);
+        var parameterGrid = new TableLayoutPanel { BackColor = Color.White, Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6 };
+        foreach (int height in new[] { 31, 44, 43, 43 }) parameterGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
+        trailRowStyle = new RowStyle(SizeType.Absolute, 0);
+        parameterGrid.RowStyles.Add(trailRowStyle);
+        parameterGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        parameterGrid.Controls.Add(new Label { Text = "灯效参数", AutoSize = true, Font = new Font(Font.FontFamily, 12, FontStyle.Bold) }, 0, 0);
+        settingsCard.Controls.Add(parameterGrid);
+        var colorGrid = new TableLayoutPanel { BackColor = Color.White, Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
+        colorGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 33));
+        colorGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 120));
+        colorGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        colorGrid.Controls.Add(new Label { Text = "灯光颜色", AutoSize = true, Font = new Font(Font.FontFamily, 12, FontStyle.Bold) }, 0, 0);
+        colorCard.Controls.Add(colorGrid);
         modes.DropDownStyle = ComboBoxStyle.DropDownList;
         modes.MaxDropDownItems = 20;
         modes.AccessibleName = "灯效";
@@ -556,26 +585,27 @@ internal sealed class LightingWindow : Form
         categories.AccessibleName = "灯效分类";
         categories.Items.AddRange(new object[] { "全部灯效", "板载灯效", "波纹光带", "追逐扫描",
             "图案节日", "自然星空", "布局专属", "音乐律动", "按键互动", "我的灯效" });
-        var effectControls = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1, Margin = new Padding(0, 0, 0, 8) };
+        var effectControls = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Margin = new Padding(0, 0, 0, 5) };
         effectControls.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        effectControls.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 73));
-        effectControls.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 138));
+        effectControls.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 64));
+        effectControls.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 105));
         effectControls.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        effectControls.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 58));
         categories.Anchor = modes.Anchor = AnchorStyles.Left | AnchorStyles.Right;
         effectControls.Controls.Add(new Label { Text = "灯效", Anchor = AnchorStyles.Left, AutoSize = true }, 0, 0);
         effectControls.Controls.Add(categories, 1, 0);
         effectControls.Controls.Add(modes, 2, 0);
-        layout.Controls.Add(effectControls, 0, 3);
+        parameterGrid.Controls.Add(effectControls, 0, 1);
         brightness.Maximum = 255;
         brightness.AccessibleName = "亮度";
         brightness.TickStyle = TickStyle.None;
         brightness.ValueChanged += delegate { brightnessValue.Text = Math.Round(brightness.Value * 100.0 / 255) + "%"; PreviewDraft(); };
-        layout.Controls.Add(Row("亮度", brightness, brightnessValue), 0, 4);
+        parameterGrid.Controls.Add(Row("亮度", brightness, brightnessValue), 0, 2);
         speed.Minimum = 1;
         speed.Maximum = 5;
         speed.AccessibleName = "速度";
-        speed.ValueChanged += delegate { if (!busy) speedChanged = true; PreviewDraft(); };
+        speed.TickStyle = TickStyle.None;
+        var speedValue = new Label { Text = speed.Value + " / 5" };
+        speed.ValueChanged += delegate { speedValue.Text = speed.Value + " / 5"; if (!busy) speedChanged = true; PreviewDraft(); };
         audioSensitivity.Maximum = 100;
         audioSensitivity.Value = 50;
         audioSensitivity.TickStyle = TickStyle.None;
@@ -588,11 +618,11 @@ internal sealed class LightingWindow : Form
             else SampleAudio(true);
         };
         var adjustments = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0) };
-        speedRow = Row("速度", speed, null);
+        speedRow = Row("速度", speed, speedValue);
         sensitivityRow = Row("灵敏度", audioSensitivity, audioSensitivityValue);
         adjustments.Controls.Add(speedRow);
         adjustments.Controls.Add(sensitivityRow);
-        layout.Controls.Add(adjustments, 0, 5);
+        parameterGrid.Controls.Add(adjustments, 0, 3);
         trailLength.Minimum = 100;
         trailLength.Maximum = 1800;
         trailLength.SmallChange = 50;
@@ -607,9 +637,9 @@ internal sealed class LightingWindow : Form
             PreviewDraft();
         };
         trailRow = Row("拖尾", trailLength, trailValue);
-        layout.Controls.Add(trailRow, 0, 6);
+        parameterGrid.Controls.Add(trailRow, 0, 4);
         palette.Dock = DockStyle.Fill;
-        palette.WrapContents = false;
+        palette.WrapContents = true;
         palette.Margin = new Padding(0);
         for (int i = 0; i < Colors.Length; i++)
         {
@@ -617,12 +647,15 @@ internal sealed class LightingWindow : Form
             var button = new Button
             {
                 Text = ColorNames[i], BackColor = swatch, ForeColor = i == 5 || i == 6 ? Color.White : Color.FromArgb(20, 29, 30),
-                FlatStyle = FlatStyle.Flat, UseVisualStyleBackColor = false, Size = new Size(49, 33), AccessibleName = ColorNames[i] + "色"
+                FlatStyle = FlatStyle.Flat, UseVisualStyleBackColor = false, Size = new Size(48, 32), AccessibleName = ColorNames[i] + "色"
             };
+            button.FlatAppearance.BorderColor = Color.FromArgb(42, 52, 84);
             button.Click += delegate { PickColor(swatch); };
             palette.Controls.Add(button);
+            if (i == 3 || i == 7) palette.SetFlowBreak(button, true);
         }
         var customColor = new Button { Text = "更多颜色", Width = 108, Height = 33 };
+        LightingTheme.Button(customColor);
         customColor.Click += delegate
         {
             Color initialColor = CreativeSelected ? (autoMusicActive ? autoMusicAccent : creativeAccent) ?? Color.White : color;
@@ -630,10 +663,12 @@ internal sealed class LightingWindow : Form
                 if (picker.ShowDialog(this) == DialogResult.OK) PickColor(picker.Color);
         };
         palette.Controls.Add(customColor);
-        layout.Controls.Add(palette, 0, 7);
+        colorGrid.Controls.Add(palette, 0, 1);
         colorInfo.Dock = DockStyle.Fill;
-        layout.Controls.Add(colorInfo, 0, 8);
-        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
+        colorInfo.ForeColor = LightingTheme.Muted;
+        colorInfo.AutoEllipsis = true;
+        colorGrid.Controls.Add(colorInfo, 0, 2);
+        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Margin = new Padding(0, 11, 0, 0) };
         read.Click += async delegate
         {
             if (autoMusicActive)
@@ -658,21 +693,24 @@ internal sealed class LightingWindow : Form
             PreviewDraft();
         };
         apply.Text = "应用到键盘";
-        apply.BackColor = Color.FromArgb(23, 94, 77);
-        apply.ForeColor = Color.White;
-        apply.FlatStyle = FlatStyle.Flat;
         editor.Click += async delegate { await OpenEditor(); };
         foreach (Button button in new[] { apply, read, off, editor })
         {
-            button.Size = new Size(118, 34);
+            LightingTheme.Button(button, button == apply);
+            button.Size = new Size(122, 36);
             actions.Controls.Add(button);
         }
         apply.Click += async delegate { await Run(true); };
-        layout.Controls.Add(actions, 0, 9);
+        layout.Controls.Add(actions, 0, 3);
+        var feedback = new TableLayoutPanel { Dock = DockStyle.Fill, BackColor = LightingTheme.Tint, RowCount = 2, Padding = new Padding(12, 5, 12, 5), Margin = new Padding(0) };
+        feedback.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
+        feedback.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         status.Dock = DockStyle.Fill;
         status.Text = "正在查找键盘…";
-        layout.Controls.Add(status, 0, 10);
-        layout.Controls.Add(new Label { Text = "保存当前画面会把这一刻的配色写入键盘。动画需要软件播放。", AutoSize = true }, 0, 11);
+        status.ForeColor = LightingTheme.Accent;
+        feedback.Controls.Add(status, 0, 0);
+        feedback.Controls.Add(new Label { Text = "保存当前画面会把这一刻的配色写入键盘。动画需要软件播放。", AutoSize = true, ForeColor = LightingTheme.Muted }, 0, 1);
+        layout.Controls.Add(feedback, 0, 4);
         PopulateModes(EffectCategory.All, -1, false);
         categories.SelectedIndexChanged += async delegate
         {
@@ -1158,13 +1196,13 @@ internal sealed class LightingWindow : Form
     private static Control Row(string caption, Control input, Label detail)
     {
         var row = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, Margin = new Padding(0, 0, 0, 8) };
-        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 73));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 64));
         row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 58));
         row.Controls.Add(new Label { Text = caption, Anchor = AnchorStyles.Left, AutoSize = true }, 0, 0);
         input.Anchor = AnchorStyles.Left | AnchorStyles.Right;
         row.Controls.Add(input, 1, 0);
-        if (detail != null) { detail.Anchor = AnchorStyles.Left; detail.AutoSize = true; row.Controls.Add(detail, 2, 0); }
+        if (detail != null) { detail.Anchor = AnchorStyles.Right; detail.AutoSize = true; detail.ForeColor = LightingTheme.Accent; row.Controls.Add(detail, 2, 0); }
         return row;
     }
 
