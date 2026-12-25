@@ -139,6 +139,44 @@ internal static class KeyboardFactory
         throw new IOException("未找到受支持的键盘（TANNSEN 65X / LEOBOG Hi75C）。请用 USB 数据线连接并切到有线模式。");
     }
 
+    internal static List<IKeyboardDevice> OpenAll()
+    {
+        var list = new List<IKeyboardDevice>();
+        try
+        {
+            var k65 = Keyboard65X.TryOpen();
+            if (k65 != null) list.Add(k65);
+        }
+        catch { }
+        try
+        {
+            var hi75 = KeyboardHi75C.TryOpen();
+            if (hi75 != null) list.Add(hi75);
+        }
+        catch { }
+        if (list.Count == 0)
+            throw new IOException("未找到受支持的键盘（TANNSEN 65X / LEOBOG Hi75C）。请用 USB 数据线连接并切到有线模式。");
+        return list;
+    }
+
+    internal static List<KeyboardModel> DetectConnected()
+    {
+        var found = new List<KeyboardModel>();
+        try
+        {
+            using (var k65 = Keyboard65X.TryOpen())
+                if (k65 != null) found.Add(KeyboardModel.Tannsen65X);
+        }
+        catch { }
+        try
+        {
+            using (var hi75 = KeyboardHi75C.TryOpen())
+                if (hi75 != null) found.Add(KeyboardModel.LeobogHi75C);
+        }
+        catch { }
+        return found;
+    }
+
     internal static bool MatchesRawInputDevice(KeyboardModel model, string path)
     {
         return model == KeyboardModel.LeobogHi75C

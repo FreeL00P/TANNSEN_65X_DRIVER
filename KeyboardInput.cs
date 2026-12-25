@@ -10,9 +10,10 @@ internal sealed class KeyboardInput
     private const uint Keyboard = 1, ReadInput = 0x10000003, DeviceName = 0x20000007;
     private const ushort KeyUp = 1, Extended = 2, ExtendedE1 = 4;
     private static readonly uint HeaderSize = (uint)Marshal.SizeOf(typeof(InputHeader));
-    private readonly Dictionary<IntPtr, bool> sources = new Dictionary<IntPtr, bool>();
+    private readonly Dictionary<IntPtr, KeyboardModel?> sources = new Dictionary<IntPtr, KeyboardModel?>();
     private readonly HashSet<int> held = new HashSet<int>();
     private KeyboardModel model = KeyboardModel.Tannsen65X;
+    private bool dualMode;
     private bool active;
 
     private static readonly Dictionary<int, int> Leds65X = new Dictionary<int, int>
@@ -45,10 +46,11 @@ internal sealed class KeyboardInput
         {0xE04B, 77}, {0xE050, 83}, {0xE04D, 89}
     };
 
-    internal void SetModel(KeyboardModel value)
+    internal void SetModel(KeyboardModel value, bool dual = false)
     {
-        if (model == value) return;
+        if (model == value && dualMode == dual) return;
         model = value;
+        dualMode = dual;
         held.Clear();
         sources.Clear();
     }
@@ -82,51 +84,83 @@ internal sealed class KeyboardInput
     internal void DeviceChanged(IntPtr device)
     {
         if (!active) return;
-        bool matched;
-        if (sources.TryGetValue(device, out matched) && matched) held.Clear();
+        KeyboardModel? matched;
+        if (sources.TryGetValue(device, out matched) && matched.HasValue) held.Clear();
         sources.Remove(device);
     }
 
     internal int GetPressedLed(IntPtr input)
     {
-        if (!active) return -1;
+        KeyboardModel src;
+        int led;
+        return TryGetPressedKey(input, out src, out led) ? led : -1;
+    }
+
+    internal bool TryGetPressedKey(IntPtr input, out KeyboardModel sourceModel, out int led)
+    {
+        sourceModel = model;
+        led = -1;
+        if (!active) return false;
         uint size = (uint)Marshal.SizeOf(typeof(KeyboardEvent));
         KeyboardEvent data;
         uint read = GetRawInputData(input, ReadInput, out data, ref size, HeaderSize);
         if (read == UInt32.MaxValue || read < HeaderSize + 16 || data.Header.Type != Keyboard ||
-            data.Header.Device == IntPtr.Zero || !IsMatchingSource(data.Header.Device)) return -1;
-
-        return ApplyScan(data.MakeCode, data.Flags);
+            data.Header.Device == IntPtr.Zero) return false;
+        var matched = MatchSource(data.Header.Device);
+        if (!matched.HasValue) return false;
+        sourceModel = matched.Value;
+        led = ApplyScanForModel(sourceModel, data.MakeCode, data.Flags);
+        return led >= 0;
     }
 
     internal int ApplyScan(ushort makeCode, ushort flags)
     {
+        return ApplyScanForModel(model, makeCode, flags);
+    }
+
+    private int ApplyScanForModel(KeyboardModel targetModel, ushort makeCode, ushort flags)
+    {
         if (makeCode == 0 || makeCode > 0x7F || (flags & ExtendedE1) != 0) return -1;
-        var map = model == KeyboardModel.LeobogHi75C ? LedsHi75C : Leds65X;
+        var map = targetModel == KeyboardModel.LeobogHi75C ? LedsHi75C : Leds65X;
         int led;
         if (!map.TryGetValue(makeCode | ((flags & Extended) != 0 ? 0xE000 : 0), out led)) return -1;
-        if ((flags & KeyUp) != 0) { held.Remove(led); return -1; }
-        return held.Add(led) ? led : -1;
+        int keyToken = ((int)targetModel << 16) | led;
+        if ((flags & KeyUp) != 0) { held.Remove(keyToken); return -1; }
+        return held.Add(keyToken) ? led : -1;
     }
 
     private bool IsMatchingSource(IntPtr device)
     {
-        bool result;
+        return MatchSource(device).HasValue;
+    }
+
+    private KeyboardModel? MatchSource(IntPtr device)
+    {
+        KeyboardModel? result;
         if (sources.TryGetValue(device, out result)) return result;
         uint count = 0;
         if (GetRawInputDeviceInfoW(device, DeviceName, null, ref count) == UInt32.MaxValue || count < 1 || count > 1024)
-            return false;
+            return null;
         var name = new StringBuilder((int)count);
-        if (GetRawInputDeviceInfoW(device, DeviceName, name, ref count) == UInt32.MaxValue) return false;
+        if (GetRawInputDeviceInfoW(device, DeviceName, name, ref count) == UInt32.MaxValue) return null;
+        string path = name.ToString();
 #if DIAGNOSTICS
-        if (name.ToString().IndexOf("VID_5566", StringComparison.OrdinalIgnoreCase) >= 0)
+        if (path.IndexOf("VID_5566", StringComparison.OrdinalIgnoreCase) >= 0)
         {
-            string path = name.ToString();
             int secondHash = path.IndexOf('#', path.IndexOf('#') + 1);
             Console.WriteLine("Raw Input: {0}", secondHash > 0 ? path.Substring(0, secondHash) : "unexpected path");
         }
 #endif
-        result = KeyboardFactory.MatchesRawInputDevice(model, name.ToString());
+        if (dualMode)
+        {
+            if (Keyboard65X.MatchesRawInputDevice(path)) result = KeyboardModel.Tannsen65X;
+            else if (KeyboardHi75C.MatchesRawInputDevice(path)) result = KeyboardModel.LeobogHi75C;
+            else result = null;
+        }
+        else
+        {
+            result = KeyboardFactory.MatchesRawInputDevice(model, path) ? (KeyboardModel?)model : null;
+        }
         sources[device] = result;
         return result;
     }

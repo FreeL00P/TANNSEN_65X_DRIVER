@@ -78,7 +78,11 @@ internal sealed partial class KeyboardPreview : Control
     internal const int BoardModeBase = 1000;
     private readonly Stopwatch elapsed = Stopwatch.StartNew();
     private readonly Timer frame = new Timer { Interval = 33 };
+    private readonly object renderLock = new object();
     private KeyboardModel model;
+    private bool dualMode;
+    private DualLayoutSettings dualLayout = new DualLayoutSettings();
+    private BoardSpec spec65X, specHi75C, activeSpec;
     private Key[][] rows;
     private PointF?[] ledPositions;
     private int[] arrowIndices, perimeter, clockwiseArrows, numberKeysDescending, zigzag, wasdIndices;
@@ -89,7 +93,10 @@ internal sealed partial class KeyboardPreview : Control
     private CustomEffect custom;
     private EffectFrame singleFrame;
     internal event Action<int> KeyClicked;
+    internal event Action<KeyboardModel, int> BoardKeyClicked;
     internal KeyboardModel Model { get { return model; } }
+    internal bool DualMode { get { return dualMode; } }
+    internal DualLayoutSettings DualLayout { get { return dualLayout; } }
     internal int LedCount { get { return ledCount; } }
     internal System.Collections.Generic.IEnumerable<int> LightIndices { get { return rows.SelectMany(row => row.Select(key => key.LightIndex)); } }
     private int effect;
@@ -115,9 +122,20 @@ internal sealed partial class KeyboardPreview : Control
         internal Key(string name, float start, float width, int lightIndex) { Name = name; Start = start; Width = width; LightIndex = lightIndex; }
     }
 
+    private sealed class BoardSpec
+    {
+        internal KeyboardModel Model;
+        internal Key[][] Rows;
+        internal PointF?[] LedPositions;
+        internal int[] ArrowIndices, Perimeter, ClockwiseArrows, NumberKeysDescending, Zigzag, WasdIndices;
+        internal int SpaceIndex, PageUpIndex, PageDownIndex, EscIndex, HomeRowIndex, LedCount;
+    }
+
     private struct PressGlow
     {
+        internal KeyboardModel SourceModel;
         internal PointF Position, Previous;
+        internal PointF WorldPosition, PreviousWorld;
         internal double Time;
         internal bool Connected;
     }
@@ -128,25 +146,79 @@ internal sealed partial class KeyboardPreview : Control
         AccessibleRole = AccessibleRole.Graphic;
         Tint = Color.DeepSkyBlue;
         AccessibleName = "随设置变化的键盘灯光预览";
+        spec65X = BuildSpec(KeyboardModel.Tannsen65X);
+        specHi75C = BuildSpec(KeyboardModel.LeobogHi75C);
         ApplyLayout(initialModel);
         frame.Tick += delegate { Invalidate(); };
     }
 
     internal void SetModel(KeyboardModel value)
     {
-        if (model == value && rows != null) return;
-        ApplyLayout(value);
-        presses.Clear();
+        lock (renderLock)
+        {
+            if (model == value && !dualMode && rows != null) return;
+            dualMode = false;
+            ApplyLayout(value);
+            presses.Clear();
+        }
+        Invalidate();
+    }
+
+    internal void SetDualMode(bool enabled, DualLayoutSettings layout = null)
+    {
+        lock (renderLock)
+        {
+            dualMode = enabled;
+            if (layout != null) dualLayout = layout.Copy();
+            presses.Clear();
+        }
+        Invalidate();
+    }
+
+    internal void SetDualLayout(DualLayoutSettings layout)
+    {
+        if (layout == null) return;
+        lock (renderLock) { dualLayout = layout.Copy(); }
         Invalidate();
     }
 
     private void ApplyLayout(KeyboardModel value)
     {
         model = value;
+        BindSpec(GetSpec(value));
+    }
+
+    private BoardSpec GetSpec(KeyboardModel value)
+    {
+        return value == KeyboardModel.LeobogHi75C ? specHi75C : spec65X;
+    }
+
+    private void BindSpec(BoardSpec spec)
+    {
+        activeSpec = spec;
+        rows = spec.Rows;
+        ledPositions = spec.LedPositions;
+        arrowIndices = spec.ArrowIndices;
+        clockwiseArrows = spec.ClockwiseArrows;
+        perimeter = spec.Perimeter;
+        numberKeysDescending = spec.NumberKeysDescending;
+        zigzag = spec.Zigzag;
+        wasdIndices = spec.WasdIndices;
+        spaceIndex = spec.SpaceIndex;
+        pageUpIndex = spec.PageUpIndex;
+        pageDownIndex = spec.PageDownIndex;
+        escIndex = spec.EscIndex;
+        homeRowIndex = spec.HomeRowIndex;
+        ledCount = spec.LedCount;
+    }
+
+    private static BoardSpec BuildSpec(KeyboardModel value)
+    {
+        var spec = new BoardSpec { Model = value };
         if (value == KeyboardModel.LeobogHi75C)
         {
-            ledCount = KeyboardHi75C.LedCount;
-            rows = new[]
+            spec.LedCount = KeyboardHi75C.LedCount;
+            spec.Rows = new[]
             {
                 Hi75Row(new[] {
                     new Key("Esc", 0f, 1f, 0),
@@ -161,22 +233,22 @@ internal sealed partial class KeyboardPreview : Control
                 Row("Shift:2.25 Z X C V B N M , . / Shift:1.75 ↑ PgDn", 4,10,16,22,28,34,40,46,52,58,64,70,82,88),
                 Row("Ctrl:1.25 Win:1.25 Alt:1.25 Space:6.25 Alt Fn Ctrl ← ↓ →", 5,11,17,35,53,59,65,77,83,89)
             };
-            arrowIndices = new[] { 77, 82, 89, 83 };
-            clockwiseArrows = new[] { 82, 89, 83, 77 };
-            perimeter = new[] { 0,12,18,24,30,36,42,48,54,60,66,72,78,84,85,86,87,88,89,83,77,65,59,53,35,17,11,5,4,3,2,1 };
-            numberKeysDescending = new[] { 55,49,43,37,31,25,19,13,7,61 };
-            zigzag = new[] { 25,32,33,28,51,58,35 };
-            wasdIndices = new[] { 14, 9, 15, 21 };
-            spaceIndex = 35;
-            pageUpIndex = 87;
-            pageDownIndex = 88;
-            escIndex = 0;
-            homeRowIndex = 3;
+            spec.ArrowIndices = new[] { 77, 82, 89, 83 };
+            spec.ClockwiseArrows = new[] { 82, 89, 83, 77 };
+            spec.Perimeter = new[] { 0,12,18,24,30,36,42,48,54,60,66,72,78,84,85,86,87,88,89,83,77,65,59,53,35,17,11,5,4,3,2,1 };
+            spec.NumberKeysDescending = new[] { 55,49,43,37,31,25,19,13,7,61 };
+            spec.Zigzag = new[] { 25,32,33,28,51,58,35 };
+            spec.WasdIndices = new[] { 14, 9, 15, 21 };
+            spec.SpaceIndex = 35;
+            spec.PageUpIndex = 87;
+            spec.PageDownIndex = 88;
+            spec.EscIndex = 0;
+            spec.HomeRowIndex = 3;
         }
         else
         {
-            ledCount = 109;
-            rows = new[]
+            spec.LedCount = 109;
+            spec.Rows = new[]
             {
                 Row("Esc 1 2 3 4 5 6 7 8 9 0 - = ⌫:2", 0,17,18,19,20,21,22,23,24,25,26,27,28,29),
                 Row("Tab:1.5 Q W E R T Y U I O P [ ] \\:1.5 PgUp", 37,38,39,40,41,42,43,44,45,46,47,48,49,50,32),
@@ -184,22 +256,39 @@ internal sealed partial class KeyboardPreview : Control
                 Row("Shift:2.25 Z X C V B N M , . / Shift:1.75 ↑", 76,78,79,80,81,82,83,84,85,86,87,89,90),
                 Row("Ctrl:1.25 Win:1.25 Alt:1.25 Space:6.25 Alt Fn Ctrl ← ↓ →", 95,96,97,98,99,100,103,104,105,106)
             };
-            arrowIndices = new[] { 104, 90, 106, 105 };
-            clockwiseArrows = new[] { 90, 106, 105, 104 };
-            perimeter = new[] { 0,17,18,19,20,21,22,23,24,25,26,27,28,29,32,53,90,106,105,104,103,100,99,98,97,96,95,76,58,37 };
-            numberKeysDescending = new[] { 25,24,23,22,21,20,19,18,17,26 };
-            zigzag = new[] { 20,42,63,81,67,86,98 };
-            wasdIndices = new[] { 39, 59, 60, 61 };
-            spaceIndex = 98;
-            pageUpIndex = 32;
-            pageDownIndex = 53;
-            escIndex = 0;
-            homeRowIndex = 2;
+            spec.ArrowIndices = new[] { 104, 90, 106, 105 };
+            spec.ClockwiseArrows = new[] { 90, 106, 105, 104 };
+            spec.Perimeter = new[] { 0,17,18,19,20,21,22,23,24,25,26,27,28,29,32,53,90,106,105,104,103,100,99,98,97,96,95,76,58,37 };
+            spec.NumberKeysDescending = new[] { 25,24,23,22,21,20,19,18,17,26 };
+            spec.Zigzag = new[] { 20,42,63,81,67,86,98 };
+            spec.WasdIndices = new[] { 39, 59, 60, 61 };
+            spec.SpaceIndex = 98;
+            spec.PageUpIndex = 32;
+            spec.PageDownIndex = 53;
+            spec.EscIndex = 0;
+            spec.HomeRowIndex = 2;
         }
-        ledPositions = new PointF?[ledCount];
-        for (int row = 0; row < rows.Length; row++)
-        foreach (var key in rows[row])
-            ledPositions[key.LightIndex] = new PointF(key.Start + key.Width / 2, row);
+        spec.LedPositions = new PointF?[spec.LedCount];
+        for (int row = 0; row < spec.Rows.Length; row++)
+        foreach (var key in spec.Rows[row])
+            spec.LedPositions[key.LightIndex] = new PointF(key.Start + key.Width / 2, row);
+        return spec;
+    }
+
+    private PointF BoardOrigin(KeyboardModel board)
+    {
+        return board == KeyboardModel.LeobogHi75C
+            ? new PointF(dualLayout.Hi75OffsetX, dualLayout.Hi75OffsetY)
+            : new PointF(0f, 0f);
+    }
+
+    private void DualWorldBounds(out float minX, out float minY, out float maxX, out float maxY)
+    {
+        float ox = dualLayout.Hi75OffsetX, oy = dualLayout.Hi75OffsetY;
+        minX = Math.Min(0f, ox);
+        minY = Math.Min(0f, oy);
+        maxX = Math.Max(16.25f, ox + 16.25f);
+        maxY = Math.Max(5f, oy + 6f);
     }
 
     private static Key[] Hi75Row(Key[] keys) { return keys; }
@@ -216,17 +305,37 @@ internal sealed partial class KeyboardPreview : Control
 
     internal void PressKey(int led)
     {
-        if (!IsInteractive(Effect) || led < 0 || led >= ledPositions.Length || !ledPositions[led].HasValue) return;
-        double now = pressClock.Elapsed.TotalSeconds;
-        PointF position = ledPositions[led].Value;
-        var previous = presses.Count == 0 ? new PressGlow() : presses[presses.Count - 1];
-        bool connected = presses.Count > 0 && !position.Equals(previous.Position) && now - previous.Time <= .46;
-        if (presses.Count >= 40) presses.RemoveAt(0);
-        presses.Add(new PressGlow { Position = position, Time = now, Previous = previous.Position, Connected = connected });
+        PressKey(model, led);
+    }
+
+    internal void PressKey(KeyboardModel sourceModel, int led)
+    {
+        lock (renderLock)
+        {
+            var spec = GetSpec(sourceModel);
+            if (!IsInteractive(Effect) || led < 0 || led >= spec.LedPositions.Length || !spec.LedPositions[led].HasValue) return;
+            double now = pressClock.Elapsed.TotalSeconds;
+            PointF local = spec.LedPositions[led].Value;
+            PointF origin = dualMode ? BoardOrigin(sourceModel) : PointF.Empty;
+            PointF world = new PointF(origin.X + local.X, origin.Y + local.Y);
+            var previous = presses.Count == 0 ? new PressGlow() : presses[presses.Count - 1];
+            bool connected = presses.Count > 0 && !world.Equals(previous.WorldPosition) && now - previous.Time <= .52;
+            if (presses.Count >= 48) presses.RemoveAt(0);
+            presses.Add(new PressGlow
+            {
+                SourceModel = sourceModel,
+                Position = local,
+                Previous = previous.Position,
+                WorldPosition = world,
+                PreviousWorld = previous.WorldPosition,
+                Time = now,
+                Connected = connected
+            });
+        }
         Invalidate();
     }
 
-    internal void ClearKeyEffects() { presses.Clear(); }
+    internal void ClearKeyEffects() { lock (renderLock) { presses.Clear(); } }
 
     private static double SegmentDistance(PointF from, PointF to, double x, double y, double progress)
     {
@@ -237,15 +346,76 @@ internal sealed partial class KeyboardPreview : Control
         return Math.Sqrt(tailX * tailX + tailY * tailY);
     }
 
-    private double KeyGlow(double x, double y, double now, out Color color)
+    private double KeyGlow(KeyboardModel targetModel, double localX, double localRow, double now, out Color color)
     {
         double trail = TrailMilliseconds / 1000.0;
         double intensity = 0;
         color = Color.Black;
+        PointF targetOrigin = dualMode ? BoardOrigin(targetModel) : PointF.Empty;
+        double targetWorldX = targetOrigin.X + localX;
+        double targetWorldY = targetOrigin.Y + localRow;
+        DualLinkMode linkMode = dualMode ? dualLayout.Mode : DualLinkMode.CanvasFlow;
+        double maxReach = dualMode && linkMode == DualLinkMode.CanvasFlow ? 34.0 : 17.0;
+        double yWeight = dualMode && linkMode == DualLinkMode.CanvasFlow ? 1.45 : 2.1;
+
         foreach (var press in presses)
         {
             double age = now - press.Time;
-            double dx = x - press.Position.X, dy = (y - press.Position.Y) * 2.1;
+            double dx, dy;
+            PointF segFrom, segTo;
+            double sampleX, sampleY;
+            if (!dualMode)
+            {
+                dx = localX - press.Position.X;
+                dy = (localRow - press.Position.Y) * 2.1;
+                segFrom = press.Previous;
+                segTo = press.Position;
+                sampleX = localX;
+                sampleY = localRow;
+            }
+            else if (linkMode == DualLinkMode.MirrorSync)
+            {
+                double srcNormY = press.SourceModel == KeyboardModel.LeobogHi75C ? press.Position.Y * 4.0 / 5.0 : press.Position.Y;
+                double dstNormY = targetModel == KeyboardModel.LeobogHi75C ? localRow * 4.0 / 5.0 : localRow;
+                dx = localX - press.Position.X;
+                dy = (dstNormY - srcNormY) * 2.1;
+                segFrom = press.Previous;
+                segTo = press.Position;
+                sampleX = localX;
+                sampleY = localRow;
+            }
+            else if (linkMode == DualLinkMode.CrossEcho && press.SourceModel != targetModel)
+            {
+                // Echo enters the secondary keyboard from the edge facing the primary keyboard.
+                PointF srcOrigin = BoardOrigin(press.SourceModel);
+                double relX = (srcOrigin.X + 8.125) - (targetOrigin.X + 8.125);
+                double relY = (srcOrigin.Y + 2.5) - (targetOrigin.Y + 2.5);
+                double entryX = Math.Abs(relX) >= Math.Abs(relY) * 1.4
+                    ? (relX < 0 ? 0.4 : 15.8)
+                    : press.Position.X;
+                double entryY = Math.Abs(relX) >= Math.Abs(relY) * 1.4
+                    ? (targetModel == KeyboardModel.LeobogHi75C ? press.Position.Y * 5.0 / 4.0 : press.Position.Y * 4.0 / 5.0)
+                    : (relY < 0 ? 0.2 : (targetModel == KeyboardModel.LeobogHi75C ? 4.8 : 3.8));
+                dx = localX - entryX;
+                dy = (localRow - entryY) * 1.8;
+                segFrom = new PointF((float)entryX, (float)entryY);
+                segTo = segFrom;
+                sampleX = localX;
+                sampleY = localRow;
+                age -= 0.14; // slight relay transit delay
+                if (age < 0) continue;
+            }
+            else
+            {
+                // CanvasFlow (or CrossEcho on the pressed keyboard itself)
+                dx = targetWorldX - press.WorldPosition.X;
+                dy = (targetWorldY - press.WorldPosition.Y) * yWeight;
+                segFrom = press.PreviousWorld;
+                segTo = press.WorldPosition;
+                sampleX = targetWorldX;
+                sampleY = targetWorldY;
+            }
+
             double distance = Math.Sqrt(dx * dx + dy * dy);
             double strength;
             Color tint = Effect == TypingTrail || Effect == KeyAfterglow ? Color.MediumPurple :
@@ -254,27 +424,28 @@ internal sealed partial class KeyboardPreview : Control
             {
                 double fade = Limit(1 - age / trail);
                 strength = SoftSpot(distance, 1.6) * fade;
-                if (press.Connected && fade > 0)
+                if (press.Connected && fade > 0 && !(dualMode && linkMode == DualLinkMode.CrossEcho && press.SourceModel != targetModel))
                 {
                     double along = Limit(age * (2.2 + 2 * Speed));
-                    double line = SegmentDistance(press.Previous, press.Position, x, y, along);
+                    double line = SegmentDistance(segFrom, segTo, sampleX, sampleY, along);
                     strength = Math.Max(strength, .82 * SoftSpot(line, 1.21) * fade);
                 }
             }
             else if (Effect == KeyAfterglow)
-                strength = distance < .1 ? Limit(1 - age / trail) : 0;
+                strength = distance < .18 ? Limit(1 - age / trail) : 0;
             else if (Effect >= KeyRay && Effect <= KeyOrbit)
                 strength = AdditionalKeyGlow(dx, dy, distance, age, trail, out tint);
             else
             {
+                double speedScale = dualMode && linkMode == DualLinkMode.CanvasFlow ? 1.45 : 1.0;
                 double travel = distance;
                 if (Effect == FingerLightning) travel = Math.Abs(dx) + .2 * Math.Abs(dy);
-                double behind = age - travel / (4.5 + 2.3 * Speed);
+                double behind = age - travel / ((4.5 + 2.3 * Speed) * speedScale);
                 strength = behind < 0 ? .85 * SoftSpot(behind, .075) : Limit(1 - behind / trail);
                 if (Effect == KeyBurst)
                 {
                     double axis = Math.Min(Math.Min(Math.Abs(dx), Math.Abs(dy)), Math.Abs(Math.Abs(dx) - Math.Abs(dy)) * .7);
-                    strength *= SoftSpot(axis, .86) * Limit(1 - distance / 8.8);
+                    strength *= SoftSpot(axis, .86) * Limit(1 - distance / (maxReach * .55));
                 }
                 else if (Effect == RainbowImpact)
                 {
@@ -286,7 +457,7 @@ internal sealed partial class KeyboardPreview : Control
                     double angle = Math.Atan2(dy, dx);
                     double ray = Math.Pow(.5 + .5 * Math.Cos(angle * 6 + press.Position.X * .39), 4);
                     double spark = .42 + .58 * Math.Pow(.5 + .5 * Math.Sin(distance * 1.9 - age * 8 + angle), 2);
-                    strength *= distance < .1 ? 1 : ray * spark * Limit(1 - distance / 11);
+                    strength *= distance < .1 ? 1 : ray * spark * Limit(1 - distance / (maxReach * .75));
                     tint = Mix(Spectrum(angle * 1.85 + press.Position.X * .44), Color.Gold, spark * .34);
                 }
                 else if (Effect == FingerLightning)
@@ -297,7 +468,7 @@ internal sealed partial class KeyboardPreview : Control
                     strength *= distance < .1 ? 1 : Math.Max(firstBranch, secondBranch);
                     tint = Mix(Color.FromArgb(121, 111, 255), Color.FromArgb(187, 240, 255), firstBranch);
                 }
-                else strength *= .42 + .58 * Limit(1 - distance / 17);
+                else strength *= .42 + .58 * Limit(1 - distance / maxReach);
             }
             if (strength <= intensity) continue;
             intensity = strength;
@@ -383,11 +554,11 @@ internal sealed partial class KeyboardPreview : Control
         return row >= 0 && row < image.Length && column >= 0 && column < image[row].Length && image[row][column] == '1';
     }
 
-    private Color Light(Key key, int rawRow, double t, out double amount)
+    private Color Light(Key key, int rawRow, double t, out double amount, double? overrideX = null, double? overrideRow = null)
     {
-        double x = key.Start + key.Width / 2;
-        double row = RowCoord(rawRow);
-        int artRow = ArtRow(rawRow);
+        double x = overrideX ?? (key.Start + key.Width / 2);
+        double row = overrideRow ?? RowCoord(rawRow);
+        int artRow = overrideRow.HasValue ? (int)Math.Round(overrideRow.Value) : ArtRow(rawRow);
         if (Effect == AiStatusEffect) return AiStatusLight(key, x, rawRow, out amount);
         if (Effect >= PrismDrop && Effect <= GravityLens) return MusicShowLight(key, x, row, t, out amount);
         if (Effect >= OceanWave && Effect <= EdgeMeter) return AdditionalLight(key, x, row, artRow, t, out amount);
@@ -902,13 +1073,32 @@ internal sealed partial class KeyboardPreview : Control
 
     internal byte[] MakeFrame(bool fullBrightness = false)
     {
-        var selected = singleFrame ?? (custom == null ? null : custom.At(elapsed.Elapsed.TotalMilliseconds));
-        return RenderFrame(AnimationTime, selected, fullBrightness);
+        return MakeFrameFor(model, fullBrightness);
     }
 
-    private byte[] RenderFrame(double time, EffectFrame selected, bool fullBrightness)
+    internal byte[] MakeFrameFor(KeyboardModel targetModel, bool fullBrightness = false)
     {
-        int expectedBytes = ledCount * 4;
+        lock (renderLock)
+        {
+            var previousSpec = activeSpec;
+            var spec = GetSpec(targetModel);
+            BindSpec(spec);
+            try
+            {
+                var selected = !dualMode ? (singleFrame ?? (custom == null ? null : custom.At(elapsed.Elapsed.TotalMilliseconds))) : null;
+                return RenderFrame(AnimationTime, selected, fullBrightness, spec);
+            }
+            finally
+            {
+                if (previousSpec != null && previousSpec != spec) BindSpec(previousSpec);
+            }
+        }
+    }
+
+    private byte[] RenderFrame(double time, EffectFrame selected, bool fullBrightness, BoardSpec spec = null)
+    {
+        if (spec == null) spec = activeSpec;
+        int expectedBytes = spec.LedCount * 4;
         var frameData = new byte[expectedBytes];
         if (selected != null)
         {
@@ -926,26 +1116,43 @@ internal sealed partial class KeyboardPreview : Control
             double lifetime = 3 + TrailMilliseconds / 1000.0;
             presses.RemoveAll(press => now - press.Time > lifetime);
         }
+        bool useCanvasFlow = dualMode && dualLayout.Mode == DualLinkMode.CanvasFlow;
+        float minX = 0, minY = 0, maxX = 16.25f, maxY = 5f;
+        PointF origin = PointF.Empty;
+        if (useCanvasFlow)
+        {
+            DualWorldBounds(out minX, out minY, out maxX, out maxY);
+            origin = BoardOrigin(spec.Model);
+        }
+        double spanX = Math.Max(16.25, maxX - minX);
+        double spanY = Math.Max(4.0, (maxY - minY) - 1.0);
+
         for (int row = 0; row < rows.Length; row++)
         foreach (var key in rows[row])
         {
             double amount;
             Color tint;
+            double localX = key.Start + key.Width / 2;
+            double? mappedX = null, mappedRow = null;
+            if (useCanvasFlow)
+            {
+                mappedX = (origin.X + localX - minX) / spanX * 16.25;
+                mappedRow = (origin.Y + row - minY) / spanY * 4.0;
+            }
             if (interactive)
             {
-                double x = key.Start + key.Width / 2;
-                amount = KeyGlow(x, row, now, out tint);
+                amount = KeyGlow(spec.Model, localX, row, now, out tint);
                 if (Effect == AuroraRipple)
                 {
                     double ambient;
-                    Color baseTint = AuroraLight(x, RowCoord(row), time, null, out ambient);
+                    Color baseTint = AuroraLight(mappedX ?? localX, mappedRow ?? RowCoord(row), time, null, out ambient);
                     Color upper = Mix(Color.Black, tint, amount);
                     Color lower = Mix(Color.Black, baseTint, ambient * .40);
                     tint = Color.FromArgb(Math.Max(upper.R, lower.R), Math.Max(upper.G, lower.G), Math.Max(upper.B, lower.B));
                     amount = 1;
                 }
             }
-            else tint = Light(key, row, time, out amount);
+            else tint = Light(key, row, time, out amount, mappedX, mappedRow);
             var rgb = Mix(Color.Black, tint, amount * (fullBrightness ? 1 : Brightness / 255.0));
             int index = key.LightIndex * 4;
             frameData[index] = rgb.R;
@@ -976,18 +1183,62 @@ internal sealed partial class KeyboardPreview : Control
 
     private float KeyUnit { get { return Math.Min((ClientSize.Width - 37) / 16.25f, (ClientSize.Height - 31) / (float)rows.Length); } }
 
+    private void GetDualViewport(out float unit, out float originX, out float originY)
+    {
+        float minX, minY, maxX, maxY;
+        DualWorldBounds(out minX, out minY, out maxX, out maxY);
+        float w = Math.Max(16.25f, maxX - minX);
+        float h = Math.Max(5f, maxY - minY);
+        unit = Math.Min((ClientSize.Width - 34f) / w, (ClientSize.Height - 28f) / h);
+        originX = (ClientSize.Width - unit * w) / 2f - minX * unit;
+        originY = (ClientSize.Height - unit * h) / 2f - minY * unit;
+    }
+
     protected override void OnMouseDown(MouseEventArgs e)
     {
         base.OnMouseDown(e);
-        var clicked = KeyClicked;
-        float unit = KeyUnit;
-        if (clicked == null || e.Button != MouseButtons.Left || unit < 3) return;
-        float x = (e.X - (ClientSize.Width - unit * 16.25f) / 2) / unit;
-        int row = (int)Math.Floor((e.Y - (ClientSize.Height - unit * rows.Length) / 2) / unit);
-        if (row < 0 || row >= rows.Length) return;
-        foreach (var key in rows[row])
+        if (e.Button != MouseButtons.Left) return;
+        if (dualMode)
         {
-            if (x >= key.Start && x < key.Start + key.Width) { clicked(key.LightIndex); return; }
+            float unit, ox, oy;
+            GetDualViewport(out unit, out ox, out oy);
+            if (unit < 3) return;
+            float worldX = (e.X - ox) / unit;
+            float worldY = (e.Y - oy) / unit;
+            foreach (var spec in new[] { spec65X, specHi75C })
+            {
+                PointF boardOrigin = BoardOrigin(spec.Model);
+                float lx = worldX - boardOrigin.X;
+                int row = (int)Math.Floor(worldY - boardOrigin.Y);
+                if (row < 0 || row >= spec.Rows.Length) continue;
+                foreach (var key in spec.Rows[row])
+                {
+                    if (lx >= key.Start && lx < key.Start + key.Width)
+                    {
+                        var boardClicked = BoardKeyClicked;
+                        if (boardClicked != null) boardClicked(spec.Model, key.LightIndex);
+                        else if (KeyClicked != null) KeyClicked(key.LightIndex);
+                        return;
+                    }
+                }
+            }
+            return;
+        }
+        var clicked = KeyClicked;
+        float singleUnit = KeyUnit;
+        if (clicked == null || singleUnit < 3) return;
+        float x = (e.X - (ClientSize.Width - singleUnit * 16.25f) / 2) / singleUnit;
+        int singleRow = (int)Math.Floor((e.Y - (ClientSize.Height - singleUnit * rows.Length) / 2) / singleUnit);
+        if (singleRow < 0 || singleRow >= rows.Length) return;
+        foreach (var key in rows[singleRow])
+        {
+            if (x >= key.Start && x < key.Start + key.Width)
+            {
+                var boardClicked = BoardKeyClicked;
+                if (boardClicked != null) boardClicked(model, key.LightIndex);
+                clicked(key.LightIndex);
+                return;
+            }
         }
     }
 
@@ -996,48 +1247,79 @@ internal sealed partial class KeyboardPreview : Control
         base.OnPaint(e);
         var g = e.Graphics;
         g.Clear(Parent == null ? LightingTheme.Page : Parent.BackColor);
-        float unit = KeyUnit;
-        if (unit < 3) return;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         var surface = new RectangleF(0, 0, ClientSize.Width, ClientSize.Height);
         using (var backdrop = new LinearGradientBrush(surface, Color.FromArgb(29, 39, 68), Color.FromArgb(14, 20, 37), 32))
         using (var stage = LightingTheme.Rounded(surface, 15))
             g.FillPath(backdrop, stage);
-        g.TranslateTransform((ClientSize.Width - unit * 16.25f) / 2, (ClientSize.Height - unit * rows.Length) / 2);
-        var tray = new RectangleF(-8, -8, unit * 16.25f + 16, unit * rows.Length + 16);
-        using (var shell = LightingTheme.Rounded(tray, 12))
-        using (var shellFill = new SolidBrush(Color.FromArgb(13, 20, 38)))
-        using (var shellEdge = new Pen(Color.FromArgb(60, 72, 105)))
+
+        if (dualMode)
         {
-            g.FillPath(shellFill, shell);
-            g.DrawPath(shellEdge, shell);
+            float unit, ox, oy;
+            GetDualViewport(out unit, out ox, out oy);
+            if (unit < 3) return;
+            PaintBoard(g, spec65X, MakeFrameFor(KeyboardModel.Tannsen65X), ox, oy, unit, "65X");
+            PointF off75 = BoardOrigin(KeyboardModel.LeobogHi75C);
+            PaintBoard(g, specHi75C, MakeFrameFor(KeyboardModel.LeobogHi75C), ox + off75.X * unit, oy + off75.Y * unit, unit, "Hi75C");
+            return;
         }
-        using (var brush = new SolidBrush(Color.Black))
-        using (var rim = new Pen(Color.FromArgb(65, 78, 110)))
-        using (var text = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
+
+        float singleUnit = KeyUnit;
+        if (singleUnit < 3) return;
+        float startX = (ClientSize.Width - singleUnit * 16.25f) / 2;
+        float startY = (ClientSize.Height - singleUnit * rows.Length) / 2;
+        PaintBoard(g, activeSpec, MakeFrame(), startX, startY, singleUnit, null);
+    }
+
+    private void PaintBoard(Graphics g, BoardSpec spec, byte[] colors, float startX, float startY, float unit, string badge)
+    {
+        var state = g.Save();
+        try
         {
-            var background = Color.FromArgb(35, 45, 70);
-            var colors = MakeFrame();
-            for (int row = 0; row < rows.Length; row++)
-            foreach (var key in rows[row])
+            g.TranslateTransform(startX, startY);
+            float pad = Math.Min(8f, unit * 0.35f);
+            var tray = new RectangleF(-pad, -pad, unit * 16.25f + pad * 2, unit * spec.Rows.Length + pad * 2);
+            using (var shell = LightingTheme.Rounded(tray, Math.Min(12f, unit * 0.45f)))
+            using (var shellFill = new SolidBrush(Color.FromArgb(13, 20, 38)))
+            using (var shellEdge = new Pen(Color.FromArgb(60, 72, 105)))
             {
-                int led = key.LightIndex * 4;
-                var fill = Color.FromArgb(Math.Max(background.R, colors[led]), Math.Max(background.G, colors[led + 1]), Math.Max(background.B, colors[led + 2]));
-                var box = new RectangleF(key.Start * unit + 2, row * unit + 1.5f, key.Width * unit - 4, unit - 4);
-                using (var cap = LightingTheme.Rounded(box, Math.Min(4.5f, unit * .15f)))
+                g.FillPath(shellFill, shell);
+                g.DrawPath(shellEdge, shell);
+            }
+            using (var brush = new SolidBrush(Color.Black))
+            using (var rim = new Pen(Color.FromArgb(65, 78, 110)))
+            using (var text = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
+            {
+                var background = Color.FromArgb(35, 45, 70);
+                float gap = Math.Max(0.8f, Math.Min(2f, unit * 0.08f));
+                for (int row = 0; row < spec.Rows.Length; row++)
+                foreach (var key in spec.Rows[row])
                 {
-                    brush.Color = fill;
-                    g.FillPath(brush, cap);
-                    rim.Color = Color.FromArgb(Math.Max(64, (int)fill.R), Math.Max(75, (int)fill.G), Math.Max(105, (int)fill.B));
-                    g.DrawPath(rim, cap);
-                }
-                if (unit >= 19)
-                {
-                    brush.Color = fill.R * .2126 + fill.G * .7152 + fill.B * .0722 > 139 ? LightingTheme.Ink : Color.FromArgb(236, 241, 255);
-                    g.DrawString(key.Name, keyFont, brush, box, text);
+                    int led = key.LightIndex * 4;
+                    var fill = Color.FromArgb(Math.Max(background.R, colors[led]), Math.Max(background.G, colors[led + 1]), Math.Max(background.B, colors[led + 2]));
+                    var box = new RectangleF(key.Start * unit + gap, row * unit + gap * 0.75f, key.Width * unit - gap * 2, unit - gap * 2);
+                    using (var cap = LightingTheme.Rounded(box, Math.Min(4.5f, unit * .15f)))
+                    {
+                        brush.Color = fill;
+                        g.FillPath(brush, cap);
+                        rim.Color = Color.FromArgb(Math.Max(64, (int)fill.R), Math.Max(75, (int)fill.G), Math.Max(105, (int)fill.B));
+                        g.DrawPath(rim, cap);
+                    }
+                    if (unit >= 19)
+                    {
+                        brush.Color = fill.R * .2126 + fill.G * .7152 + fill.B * .0722 > 139 ? LightingTheme.Ink : Color.FromArgb(236, 241, 255);
+                        g.DrawString(key.Name, keyFont, brush, box, text);
+                    }
                 }
             }
+            if (badge != null && unit >= 7)
+            {
+                using (var badgeFont = new Font("Segoe UI Semibold", Math.Max(7f, Math.Min(9f, unit * 0.45f))))
+                using (var badgeBrush = new SolidBrush(Color.FromArgb(170, 210, 228, 255)))
+                    g.DrawString(badge, badgeFont, badgeBrush, 0, -pad - badgeFont.Height + 2);
+            }
         }
+        finally { g.Restore(state); }
     }
 
     protected override void Dispose(bool disposing)
@@ -1050,8 +1332,9 @@ internal sealed partial class KeyboardPreview : Control
 internal sealed class LivePreviewOutput
 {
     private readonly KeyboardPreview preview;
+    private readonly object wakeLock = new object();
+    private readonly List<TaskCompletionSource<bool>> wakes = new List<TaskCompletionSource<bool>>();
     private Task session = Task.FromResult(0);
-    private TaskCompletionSource<bool> nextFrame;
     private bool stopRequested;
     internal bool IsActive { get { return !session.IsCompleted; } }
     internal int AcknowledgedAiVersion { get; private set; }
@@ -1087,59 +1370,86 @@ internal sealed class LivePreviewOutput
 
     internal void Wake()
     {
-        if (nextFrame != null) nextFrame.TrySetResult(true);
+        lock (wakeLock)
+        {
+            foreach (var wake in wakes) wake.TrySetResult(true);
+            wakes.Clear();
+        }
+    }
+
+    private TaskCompletionSource<bool> RegisterWake()
+    {
+        var wake = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (wakeLock) { wakes.Add(wake); }
+        return wake;
     }
 
     private async Task StreamFrames()
     {
+        List<IKeyboardDevice> devices = null;
         try
         {
-            using (var device = await Task.Run(() => KeyboardFactory.Open(preview.Model)))
-            {
-                if (stopRequested) return;
-                ExceptionDispatchInfo failure = null;
-                int intervalMs = device.Profile.LiveFrameIntervalMs;
-                int keepAliveMs = device.Profile.LiveKeepAliveMs;
-                try
-                {
-                    await device.StartLive();
-                    byte[] previous = null;
-                    int previousEffect = Int32.MinValue;
-                    var lastSend = Stopwatch.StartNew();
-                    while (!stopRequested)
-                    {
-                        var wake = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                        nextFrame = wake;
-                        byte[] frame = preview.MakeFrame();
-                        int renderedEffect = preview.Effect;
-                        int aiVersion = renderedEffect == KeyboardPreview.AiStatusEffect ? preview.AiStateVersion : -1;
-                        bool keepAliveDue = keepAliveMs > 0 && lastSend.ElapsedMilliseconds >= keepAliveMs;
-                        if (previous == null || renderedEffect != previousEffect || aiVersion != AcknowledgedAiVersion || keepAliveDue || !frame.SequenceEqual(previous))
-                        {
-                            await device.WriteLiveFrame(frame);
-                            lastSend.Restart();
-                            AcknowledgedAiVersion = aiVersion;
-#if DIAGNOSTICS
-                            LastSentEffect = renderedEffect;
-                            LastSentFrame = frame;
-#endif
-                            previous = frame;
-                            previousEffect = renderedEffect;
-                        }
-                        await Task.WhenAny(wake.Task, Task.Delay(intervalMs));
-                    }
-                }
-                catch (Exception error) { failure = ExceptionDispatchInfo.Capture(error); }
-                await device.StopLive();
-                if (failure != null) failure.Throw();
-            }
+            bool dual = preview.DualMode;
+            devices = await Task.Run(() => dual ? KeyboardFactory.OpenAll() : new List<IKeyboardDevice> { KeyboardFactory.Open(preview.Model) });
+            if (stopRequested) return;
+            await Task.WhenAll(devices.Select(device => StreamDevice(device)).ToArray());
         }
         catch (Exception error)
         {
             var failed = Failed;
             if (failed != null) failed(error);
         }
-        finally { nextFrame = null; }
+        finally
+        {
+            if (devices != null)
+            {
+                foreach (var device in devices)
+                {
+                    try { device.Dispose(); }
+                    catch { }
+                }
+            }
+            Wake();
+        }
+    }
+
+    private async Task StreamDevice(IKeyboardDevice device)
+    {
+        ExceptionDispatchInfo failure = null;
+        int intervalMs = device.Profile.LiveFrameIntervalMs;
+        int keepAliveMs = device.Profile.LiveKeepAliveMs;
+        KeyboardModel targetModel = device.Profile.Model;
+        try
+        {
+            await device.StartLive().ConfigureAwait(false);
+            byte[] previous = null;
+            int previousEffect = Int32.MinValue;
+            var lastSend = Stopwatch.StartNew();
+            while (!stopRequested)
+            {
+                var wake = RegisterWake();
+                byte[] frame = preview.MakeFrameFor(targetModel);
+                int renderedEffect = preview.Effect;
+                int aiVersion = renderedEffect == KeyboardPreview.AiStatusEffect ? preview.AiStateVersion : -1;
+                bool keepAliveDue = keepAliveMs > 0 && lastSend.ElapsedMilliseconds >= keepAliveMs;
+                if (previous == null || renderedEffect != previousEffect || aiVersion != AcknowledgedAiVersion || keepAliveDue || !frame.SequenceEqual(previous))
+                {
+                    await device.WriteLiveFrame(frame).ConfigureAwait(false);
+                    lastSend.Restart();
+                    AcknowledgedAiVersion = aiVersion;
+#if DIAGNOSTICS
+                    LastSentEffect = renderedEffect;
+                    LastSentFrame = frame;
+#endif
+                    previous = frame;
+                    previousEffect = renderedEffect;
+                }
+                await Task.WhenAny(wake.Task, Task.Delay(intervalMs)).ConfigureAwait(false);
+            }
+        }
+        catch (Exception error) { failure = ExceptionDispatchInfo.Capture(error); }
+        await device.StopLive().ConfigureAwait(false);
+        if (failure != null) failure.Throw();
     }
 }
 

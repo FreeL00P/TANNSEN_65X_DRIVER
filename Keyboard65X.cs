@@ -435,8 +435,14 @@ internal sealed class LightingWindow : Form
     private readonly Label status = new Label();
     private readonly Label colorInfo = new Label();
     private readonly Label deviceSubtitle = new Label();
+    private readonly ComboBox deviceSelector = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 196, AccessibleName = "当前设备" };
+    private readonly Button dualLayoutButton = new Button { Text = "摆放与互动", AutoSize = true, Anchor = AnchorStyles.Right };
     private readonly FlowLayoutPanel palette = new FlowLayoutPanel();
     private KeyboardProfile activeProfile = KeyboardProfile.Tannsen65X;
+    private bool dualMode, switchingDevice, editingDualLayout;
+    private readonly string dualLayoutPath;
+    private DualLayoutSettings dualLayout;
+    private List<KeyboardModel> connectedModels = new List<KeyboardModel>();
     private readonly KeyboardPreview preview = new KeyboardPreview { Brightness = 0 };
     private readonly LivePreviewOutput output;
     private readonly Button apply = new Button();
@@ -530,6 +536,10 @@ internal sealed class LightingWindow : Form
         string musicSettingsError = null;
         try { musicSettings = MusicSwitchSettings.Load(musicSettingsPath); }
         catch (Exception error) { musicSettings = new MusicSwitchSettings(); musicSettingsError = error.Message; }
+        dualLayoutPath = Path.ChangeExtension(sharedBase, ".dual.xml");
+        try { dualLayout = DualLayoutSettings.Load(dualLayoutPath); }
+        catch { dualLayout = new DualLayoutSettings(); }
+        preview.SetDualLayout(dualLayout);
         Text = "键盘灯光";
         output = new LivePreviewOutput(preview);
         output.Failed += error =>
@@ -548,6 +558,8 @@ internal sealed class LightingWindow : Form
         aiClientPoll.Tick += async delegate { await PollAiClients(); };
         aiSettingsButton.Click += async delegate { await ConfigureAi(); };
         musicSettingsButton.Click += async delegate { await ConfigureMusicSwitch(); };
+        dualLayoutButton.Click += delegate { ConfigureDualLayout(); };
+        deviceSelector.SelectedIndexChanged += async delegate { await DeviceSelectionChanged(); };
         Font = new Font("Microsoft YaHei UI", 10);
         LightingTheme.Window(this);
         AutoScaleMode = AutoScaleMode.Font;
@@ -561,32 +573,39 @@ internal sealed class LightingWindow : Form
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 55));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 61));
         Controls.Add(layout);
-        var heading = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, Margin = new Padding(0) };
+        var heading = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, Margin = new Padding(0) };
         heading.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        heading.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         heading.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         heading.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         var deviceTitle = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = new Padding(0) };
         deviceTitle.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
-        deviceTitle.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
+        deviceTitle.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
         deviceTitle.Controls.Add(new Label { Text = "键盘灯光", Font = new Font(Font.FontFamily, 23, FontStyle.Bold), AutoSize = true, Margin = new Padding(0) }, 0, 0);
-        deviceSubtitle.Text = "TANNSEN 65X / LEOBOG Hi75C  ·  USB 有线";
+        var deviceLine = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Margin = new Padding(0) };
+        deviceSubtitle.Text = "正在检测 USB 键盘…";
         deviceSubtitle.AutoSize = true;
         deviceSubtitle.ForeColor = LightingTheme.Muted;
-        deviceSubtitle.Margin = new Padding(1, 3, 0, 0);
-        deviceTitle.Controls.Add(deviceSubtitle, 0, 1);
+        deviceSubtitle.Margin = new Padding(1, 5, 10, 0);
+        deviceSelector.Margin = new Padding(0, 1, 0, 0);
+        deviceSelector.Visible = false;
+        deviceLine.Controls.Add(deviceSubtitle);
+        deviceLine.Controls.Add(deviceSelector);
+        deviceTitle.Controls.Add(deviceLine, 0, 1);
         heading.Controls.Add(deviceTitle, 0, 0);
-        foreach (var shortcut in new[] { musicSettingsButton, aiSettingsButton })
+        foreach (var shortcut in new[] { dualLayoutButton, musicSettingsButton, aiSettingsButton })
         {
             LightingTheme.Button(shortcut);
             shortcut.Padding = new Padding(10, 3, 10, 3);
-            shortcut.MinimumSize = new Size(113, 34);
+            shortcut.MinimumSize = new Size(106, 34);
         }
-        heading.Controls.Add(musicSettingsButton, 1, 0);
-        heading.Controls.Add(aiSettingsButton, 2, 0);
+        heading.Controls.Add(dualLayoutButton, 1, 0);
+        heading.Controls.Add(musicSettingsButton, 2, 0);
+        heading.Controls.Add(aiSettingsButton, 3, 0);
         layout.Controls.Add(heading, 0, 0);
         preview.Dock = DockStyle.Fill;
         preview.Margin = new Padding(0, 0, 0, 14);
-        preview.KeyClicked += TriggerLightingKey;
+        preview.BoardKeyClicked += TriggerLightingKey;
         layout.Controls.Add(preview, 0, 1);
         var controls = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Margin = new Padding(0) };
         controls.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 62));
@@ -787,14 +806,140 @@ internal sealed class LightingWindow : Form
         return modeIndex >= 0 && modeIndex < activeProfile.Modes.Length;
     }
 
+    private sealed class DeviceChoice
+    {
+        internal readonly bool IsDual;
+        internal readonly KeyboardModel Model;
+        private readonly string label;
+        internal DeviceChoice(bool isDual, KeyboardModel model, string label) { IsDual = isDual; Model = model; this.label = label; }
+        public override string ToString() { return label; }
+    }
+
+    private void PopulateDeviceSelector(List<KeyboardModel> found, bool selectDual, KeyboardModel selectedModel)
+    {
+        connectedModels = found;
+        switchingDevice = true;
+        try
+        {
+            deviceSelector.Items.Clear();
+            if (found.Count >= 2)
+                deviceSelector.Items.Add(new DeviceChoice(true, KeyboardModel.Tannsen65X, "双键盘联动（65X + Hi75C）"));
+            foreach (var m in found)
+                deviceSelector.Items.Add(new DeviceChoice(false, m, KeyboardProfile.For(m).Name));
+            deviceSelector.Visible = found.Count >= 2;
+            int idx = -1;
+            for (int i = 0; i < deviceSelector.Items.Count; i++)
+            {
+                var item = (DeviceChoice)deviceSelector.Items[i];
+                if (selectDual && item.IsDual || !selectDual && !item.IsDual && item.Model == selectedModel)
+                {
+                    idx = i;
+                    break;
+                }
+            }
+            if (idx < 0 && deviceSelector.Items.Count > 0) idx = 0;
+            deviceSelector.SelectedIndex = idx;
+        }
+        finally { switchingDevice = false; }
+    }
+
+    private async Task DeviceSelectionChanged()
+    {
+        if (switchingDevice || busy) return;
+        var choice = deviceSelector.SelectedItem as DeviceChoice;
+        if (choice == null) return;
+        if (choice.IsDual)
+        {
+            await EnterDualMode();
+        }
+        else
+        {
+            dualMode = false;
+            SwitchKeyboardProfile(KeyboardProfile.For(choice.Model));
+            await Run(false);
+        }
+    }
+
+    private async Task EnterDualMode()
+    {
+        if (busy) return;
+        busy = true;
+        UpdateControls();
+        status.Text = "正在进入双键盘联动模式…";
+        try
+        {
+            StopAudio();
+            StopKeyInput();
+            await output.Stop();
+            dualMode = true;
+            Text = "双键盘联动灯光（65X + Hi75C）";
+            deviceSubtitle.Text = "双键盘联动 · USB 有线";
+            preview.SetDualMode(true, dualLayout);
+            keyInput.SetModel(KeyboardModel.Tannsen65X, true);
+            int targetEffect = KeyboardPreview.IsCreative(SelectedEffect) ? SelectedEffect : KeyboardPreview.Aurora;
+            if (brightness.Value == 0) brightness.Value = 220;
+            PopulateModes(EffectCategory.All, targetEffect, true);
+            if (!KeyboardPreview.IsCreative(SelectedEffect)) SelectEffect(KeyboardPreview.Aurora);
+            ready = true;
+            colorChanged = speedChanged = false;
+        }
+        catch (Exception error)
+        {
+            ready = false;
+            status.Text = error.Message;
+        }
+        finally { busy = false; UpdateControls(); }
+        if (ready)
+        {
+            PreviewDraft();
+            UpdateAudio();
+            UpdateKeyInput();
+        }
+    }
+
+    private void ConfigureDualLayout()
+    {
+        if (busy) return;
+        editingDualLayout = true;
+        var before = dualLayout.Copy();
+        try
+        {
+            using (var dialog = new DualLayoutDialog(dualLayout))
+            {
+                dialog.PreviewChanged += updated =>
+                {
+                    preview.SetDualLayout(updated);
+                    output.Wake();
+                };
+                if (dialog.ShowDialog(this) == DialogResult.OK)
+                {
+                    dualLayout = dialog.Settings.Copy();
+                    try { dualLayout.Save(dualLayoutPath); }
+                    catch (Exception error) { MessageBox.Show(this, error.Message, "摆放设置保存失败"); }
+                    preview.SetDualLayout(dualLayout);
+                    output.Wake();
+                    if (dualMode) status.Text = "已更新双键盘摆放与互动设置。";
+                }
+                else
+                {
+                    dualLayout = before;
+                    preview.SetDualLayout(dualLayout);
+                    output.Wake();
+                }
+            }
+        }
+        finally { editingDualLayout = false; }
+    }
+
     private void SwitchKeyboardProfile(KeyboardProfile profile)
     {
-        if (activeProfile.Model == profile.Model && Text == profile.ShortName + " 键盘灯光") return;
+        if (!dualMode && activeProfile.Model == profile.Model && Text == profile.ShortName + " 键盘灯光") return;
+        dualMode = false;
         activeProfile = profile;
         Text = profile.ShortName + " 键盘灯光";
         deviceSubtitle.Text = profile.Subtitle;
         preview.SetModel(profile.Model);
-        keyInput.SetModel(profile.Model);
+        keyInput.SetModel(profile.Model, false);
         string nextPath = EffectLibrary.PathFor(profile.Model, customStoragePath);
         if (!String.Equals(libraryPath, nextPath, StringComparison.OrdinalIgnoreCase))
         {
@@ -815,13 +960,19 @@ internal sealed class LightingWindow : Form
 
     private IEnumerable<EffectOption> AllEffects()
     {
-        for (int index = 0; index < activeProfile.Modes.Length; index++)
-            yield return new EffectOption(BoardModeId(index), activeProfile.Modes[index]);
-        yield return new EffectOption(BoardStaticIndex, "板载 · 自定义静态");
+        if (!dualMode)
+        {
+            for (int index = 0; index < activeProfile.Modes.Length; index++)
+                yield return new EffectOption(BoardModeId(index), activeProfile.Modes[index]);
+            yield return new EffectOption(BoardStaticIndex, "板载 · 自定义静态");
+        }
         for (int index = 0; index < KeyboardPreview.CreativeNames.Length; index++)
             yield return new EffectOption(KeyboardPreview.Heart + index, KeyboardPreview.CreativeNames[index]);
-        for (int index = 0; index < library.Effects.Count; index++)
-            yield return new EffectOption(BoardStaticIndex + 1 + index, "我的 · " + library.Effects[index].Name);
+        if (!dualMode)
+        {
+            for (int index = 0; index < library.Effects.Count; index++)
+                yield return new EffectOption(BoardStaticIndex + 1 + index, "我的 · " + library.Effects[index].Name);
+        }
     }
 
     private void PopulateModes(EffectCategory category, int preferred, bool selectFirst)
@@ -1342,11 +1493,13 @@ internal sealed class LightingWindow : Form
         }
         if (allowOutput && ready && !busy && selection >= 0 && (selection != BoardStaticIndex || library.BoardFrame != null))
         {
+            string targetLabel = dualMode ? "双键盘" : activeProfile.ShortName;
+            string dualTag = dualMode ? "双键盘联动 · " : "";
             status.Text = autoMusicActive ? "音乐自动切换 · " + modes.SelectedItem :
                 CreativeSelected
-                ? "正在播放 " + KeyboardPreview.CreativeNames[selection - KeyboardPreview.Heart]
+                ? dualTag + "正在播放 " + KeyboardPreview.CreativeNames[selection - KeyboardPreview.Heart]
                     + (KeyboardPreview.UsesAudio(selection) ? " · 随系统音量变化"
-                        : KeyboardPreview.IsInteractive(selection) ? " · 按 " + activeProfile.ShortName + " 上的键触发" : "")
+                        : KeyboardPreview.IsInteractive(selection) ? " · 按 " + targetLabel + " 上的键触发" : "")
                 : SelectedCustom != null ? "正在播放 " + SelectedCustom.Name : "正在实体键盘实时预览。点击「应用到键盘」才会保存。";
             output.Start();
             output.Wake();
@@ -1386,7 +1539,9 @@ internal sealed class LightingWindow : Form
         palette.Enabled = editable && mode >= 0 && SelectedCustom == null && mode != BoardStaticIndex;
         read.Text = autoMusicActive ? "本次停止律动" : ready ? (SoftwareSelected ? "停止播放" : "撤销未应用") : "重新读取";
         read.Enabled = !busy && (!aiMode || !ready || autoMusicActive);
-        editor.Enabled = !busy && !aiMode && !autoMusicActive;
+        editor.Enabled = !busy && !aiMode && !autoMusicActive && !dualMode;
+        deviceSelector.Enabled = !busy && !editingAiSettings && !editingMusicSettings && !editingDualLayout;
+        dualLayoutButton.Enabled = !busy;
         musicSettingsButton.Enabled = !busy;
         aiSettingsButton.Text = aiMode ? "AI 状态灯开启" : "AI 状态灯";
         aiSettingsButton.Enabled = !busy;
@@ -1412,8 +1567,13 @@ internal sealed class LightingWindow : Form
 
     private void TriggerLightingKey(int led)
     {
+        TriggerLightingKey(activeProfile.Model, led);
+    }
+
+    private void TriggerLightingKey(KeyboardModel sourceModel, int led)
+    {
         if (busy || !KeyboardPreview.IsInteractive(SelectedEffect)) return;
-        preview.PressKey(led);
+        preview.PressKey(sourceModel, led);
         output.Wake();
     }
 
@@ -1423,8 +1583,10 @@ internal sealed class LightingWindow : Form
         {
             if (message.Msg == KeyboardInput.InputMessage)
             {
-                int led = keyInput.GetPressedLed(message.LParam);
-                if (led >= 0) TriggerLightingKey(led);
+                KeyboardModel sourceModel;
+                int led;
+                if (keyInput.TryGetPressedKey(message.LParam, out sourceModel, out led))
+                    TriggerLightingKey(sourceModel, led);
             }
             else if (message.Msg == KeyboardInput.DeviceChangeMessage)
                 keyInput.DeviceChanged(message.LParam);
@@ -1489,6 +1651,54 @@ internal sealed class LightingWindow : Form
     private async Task Run(bool write)
     {
         if (busy) return;
+        if (dualMode)
+        {
+            if (write)
+            {
+                byte[] frame65 = preview.MakeFrameFor(KeyboardModel.Tannsen65X, true);
+                byte[] frame75 = preview.MakeFrameFor(KeyboardModel.LeobogHi75C, true);
+                byte level = (byte)brightness.Value;
+                busy = true;
+                UpdateControls();
+                status.Text = "正在将当前画面写入两把键盘…";
+                try
+                {
+                    StopAudio();
+                    StopKeyInput();
+                    await output.Stop();
+                    int savedCount = await Task.Run(async () =>
+                    {
+                        var devices = KeyboardFactory.OpenAll();
+                        try
+                        {
+                            foreach (var dev in devices)
+                            {
+                                byte[] frame = dev.Profile.Model == KeyboardModel.LeobogHi75C ? frame75 : frame65;
+                                await dev.ApplyStaticFrameState(frame, level);
+                            }
+                            return devices.Count;
+                        }
+                        finally { foreach (var dev in devices) dev.Dispose(); }
+                    });
+                    status.Text = String.Format("当前画面已写入 {0} 把键盘的板载自定义模式。", savedCount);
+                }
+                catch (Exception ex) { status.Text = ex.Message; }
+                finally { busy = false; UpdateControls(); }
+                return;
+            }
+            // Stopping dual playback restores both boards to their saved onboard lighting.
+            busy = true;
+            UpdateControls();
+            try
+            {
+                StopAudio();
+                StopKeyInput();
+                await output.Stop();
+                status.Text = "已停止双键盘联动，两把键盘已恢复各自板载灯光。";
+            }
+            finally { busy = false; UpdateControls(); }
+            return;
+        }
         int selection = SelectedEffect;
         bool hasFrame = write && (SoftwareSelected || selection == BoardStaticIndex && library.BoardFrame != null);
         byte[] still = hasFrame ? preview.MakeFrame(true) : null;
@@ -1496,7 +1706,7 @@ internal sealed class LightingWindow : Form
         int? mode = selection == BoardStaticIndex
             ? (int?)activeProfile.BoardStaticModeId
             : (TryBoardModeIndex(selection, out boardIdx) && boardIdx != currentMode ? (int?)boardIdx : null);
-        byte level = (byte)brightness.Value;
+        byte levelVal = (byte)brightness.Value;
         byte? rate = speedChanged && speed.Enabled ? (byte?)speed.Value : null;
         Color? rgb = colorChanged && CanColor(selection) ? (Color?)color : null;
         busy = true;
@@ -1507,20 +1717,26 @@ internal sealed class LightingWindow : Form
             StopAudio();
             StopKeyInput();
             await output.Stop();
+            List<KeyboardModel> detectedList = connectedModels;
+            if (!write) detectedList = await Task.Run(() => KeyboardFactory.DetectConnected());
+            bool autoDual = !write && !ready && detectedList.Count >= 2;
             KeyboardProfile detectedProfile = null;
             KeyboardState state = await Task.Run(async () =>
             {
-                using (var device = KeyboardFactory.Open(ready ? (KeyboardModel?)activeProfile.Model : null))
+                KeyboardModel? preferred = ready || deviceSelector.Visible ? (KeyboardModel?)activeProfile.Model : null;
+                using (var device = KeyboardFactory.Open(preferred))
                 {
                     detectedProfile = device.Profile;
                     return hasFrame
-                        ? await device.ApplyStaticFrameState(still, level)
+                        ? await device.ApplyStaticFrameState(still, levelVal)
                         : write
-                            ? await device.SetState(mode, level, rate, rgb)
+                            ? await device.SetState(mode, levelVal, rate, rgb)
                             : await device.ReadState();
                 }
             });
             SwitchKeyboardProfile(detectedProfile);
+            if (detectedList.Count == 0) detectedList = new List<KeyboardModel> { detectedProfile.Model };
+            PopulateDeviceSelector(detectedList, autoDual, detectedProfile.Model);
             string cacheError = null;
             if (hasFrame)
             {
@@ -1544,6 +1760,13 @@ internal sealed class LightingWindow : Form
             PreviewDraft();
             colorChanged = speedChanged = false;
             ready = true;
+            if (autoDual)
+            {
+                busy = false;
+                await EnterDualMode();
+                status.Text = "已同时识别 TANNSEN 65X 与 LEOBOG Hi75C，已开启双键盘联动（可点右上角调整摆放）。";
+                return;
+            }
             status.Text = cacheError != null ? "已应用到键盘，电脑上的配色副本保存失败。"
                 : hasFrame ? "当前画面已写入键盘，退出软件后将继续显示这一张配色。"
                 : write ? activeProfile.ShortName + " 已确认灯光设置。"
@@ -1803,6 +2026,81 @@ internal sealed class LightingWindow : Form
             }
             Console.WriteLine("Draft preview, undo and closing without apply verified.");
             return 0;
+        }
+        if (args.Length == 1 && args[0] == "--dual-test")
+        {
+            try
+            {
+                var found = KeyboardFactory.DetectConnected();
+                Console.WriteLine("Detected {0} keyboard(s): {1}", found.Count, String.Join(", ", found.Select(m => KeyboardProfile.For(m).Name)));
+                if (found.Count < 2) throw new InvalidOperationException("Expected both 65X and Hi75C connected for dual-test.");
+
+                // Test cross-keyboard canvas flow + interactive ripple across custom placements
+                var preview = new KeyboardPreview();
+                var layout = new DualLayoutSettings();
+                layout.ApplyPreset("65-left");
+                preview.SetDualMode(true, layout);
+                preview.Effect = KeyboardPreview.KeyRipple;
+                preview.Speed = 5;
+                preview.Brightness = 255;
+                preview.PressKey(KeyboardModel.Tannsen65X, 71); // Enter on right edge of 65X
+                System.Threading.Thread.Sleep(250);
+                var f65 = preview.MakeFrameFor(KeyboardModel.Tannsen65X);
+                var f75 = preview.MakeFrameFor(KeyboardModel.LeobogHi75C);
+                bool lit65 = f65.Where((v, i) => i % 4 != 3).Any(v => v > 0);
+                bool lit75 = f75.Where((v, i) => i % 4 != 3).Any(v => v > 0);
+                if (!lit65 || !lit75) throw new InvalidOperationException(String.Format("Cross-keyboard ripple did not reach both boards (65X={0}, Hi75C={1})", lit65, lit75));
+                Console.WriteLine("Cross-keyboard ripple verified: pressing Enter on 65X propagated onto Hi75C.");
+
+                // Verify simultaneous live streaming on BOTH real hardware keyboards and clean restore!
+                preview.Effect = KeyboardPreview.Aurora;
+                var devices = KeyboardFactory.OpenAll();
+                var beforeStates = new Dictionary<KeyboardModel, byte[]>();
+                try
+                {
+                    foreach (var d in devices)
+                    {
+                        var st = d.ReadState().GetAwaiter().GetResult();
+                        beforeStates[d.Profile.Model] = (byte[])st.RawState.Clone();
+                        Console.WriteLine("Opened {0}: Mode={1} Brightness={2}", d.Profile.Name, st.Mode, st.Brightness);
+                    }
+                    Task.WhenAll(devices.Select(async d =>
+                    {
+                        Console.WriteLine("[{0}] StartLive...", d.Profile.ShortName);
+                        await d.StartLive().ConfigureAwait(false);
+                        Console.WriteLine("[{0}] StartLive OK", d.Profile.ShortName);
+                        try
+                        {
+                            for (int frameIdx = 0; frameIdx < 5; frameIdx++)
+                            {
+                                var fr = preview.MakeFrameFor(d.Profile.Model);
+                                await d.WriteLiveFrame(fr).ConfigureAwait(false);
+                                Console.WriteLine("[{0}] Frame {1} OK", d.Profile.ShortName, frameIdx);
+                                await Task.Delay(50).ConfigureAwait(false);
+                            }
+                        }
+                        finally
+                        {
+                            Console.WriteLine("[{0}] StopLive...", d.Profile.ShortName);
+                            d.StopLive().GetAwaiter().GetResult();
+                            Console.WriteLine("[{0}] StopLive OK", d.Profile.ShortName);
+                        }
+                    })).GetAwaiter().GetResult();
+                    Console.WriteLine("Simultaneous 5-frame dual live stream acknowledged on both keyboards.");
+                    foreach (var d in devices)
+                    {
+                        var after = d.ReadState().GetAwaiter().GetResult();
+                        bool same = d.Profile.Model == KeyboardModel.LeobogHi75C
+                            ? beforeStates[d.Profile.Model].Skip(8).Take(128).SequenceEqual(after.RawState.Skip(8).Take(128))
+                            : beforeStates[d.Profile.Model].Skip(9).Take(32).SequenceEqual(after.RawState.Skip(9).Take(32));
+                        if (!same) throw new InvalidOperationException("Restoring config failed for " + d.Profile.Name);
+                        Console.WriteLine("Verified {0} onboard configuration restored identically.", d.Profile.Name);
+                    }
+                }
+                finally { foreach (var d in devices) d.Dispose(); }
+                return 0;
+            }
+            catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
         }
         if (args.Length == 1 && args[0] == "--hi75-unit-test")
         {
