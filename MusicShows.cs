@@ -43,7 +43,7 @@ internal sealed partial class KeyboardPreview
         aiClock.Restart();
     }
 
-    private Color MusicShowLight(Key key, double x, int row, double t, out double amount)
+    private Color MusicShowLight(Key key, double x, double row, double t, out double amount)
     {
         double level = AudioLevel;
         double edge = AudioBeat;
@@ -174,12 +174,12 @@ internal sealed partial class KeyboardPreview
         return tint;
     }
 
-    private static bool MatchesAiZone(AiStateStyle style, Key key, int row)
+    private bool MatchesAiZone(AiStateStyle style, Key key, int row)
     {
         switch ((AiLightZone)style.Zone)
         {
             case AiLightZone.TopRow: return row == 0;
-            case AiLightZone.HomeRow: return row == 2;
+            case AiLightZone.HomeRow: return row == homeRowIndex;
             case AiLightZone.TypingArea:
                 return key.Name.Length == 1 && (key.Name[0] >= 'A' && key.Name[0] <= 'Z' || "[];'./".IndexOf(key.Name[0]) >= 0);
             case AiLightZone.EnterAndArrows:

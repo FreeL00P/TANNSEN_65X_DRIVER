@@ -81,7 +81,7 @@ internal sealed partial class KeyboardPreview
     private static double Wave(double phase) { return .5 + .5 * Math.Sin(phase); }
     private static double KeyNoise(int seed) { return Cycle(Math.Sin(seed * 12.9898 + .172) * 43758.5453); }
 
-    private Color AdditionalLight(Key key, double x, int row, double t, out double amount)
+    private Color AdditionalLight(Key key, double x, double row, int artRow, double t, out double amount)
     {
         double u = (x - 8) / 4, v = (row - 2) / 1.25, d = Math.Sqrt(u * u + v * v);
         double theta = Math.Atan2(v, u);
@@ -98,9 +98,9 @@ internal sealed partial class KeyboardPreview
                 amount = .7 + .3 * Wave(t * 1.9);
                 return CreativeAccent.HasValue ? Mix(CreativeAccent.Value, Spectrum(t * .96), .38) : Spectrum(t * .96);
             case OpticalOrbit:
-                int border = Array.IndexOf(Perimeter, key.LightIndex);
-                amount = Tail(t * 10 % Perimeter.Length, border, Perimeter.Length, 9);
-                double counter = Tail((t * 10 + 15) % Perimeter.Length, border, Perimeter.Length, 5);
+                int border = Array.IndexOf(perimeter, key.LightIndex);
+                amount = Tail(t * 10 % perimeter.Length, border, perimeter.Length, 9);
+                double counter = Tail((t * 10 + 15) % perimeter.Length, border, perimeter.Length, 5);
                 amount = Math.Max(amount, counter * .7);
                 return Mix(CreativeAccent ?? Color.Aqua, Color.DeepPink, counter);
             case AuroraCurtain:
@@ -146,7 +146,7 @@ internal sealed partial class KeyboardPreview
                 amount = (cycle < .5 ? Limit((9 - x) / 2) : Limit((x - 7) / 2)) * flash;
                 return CreativeAccent ?? (cycle < .5 ? Color.Red : Color.DodgerBlue);
             case CometPatrol:
-                double comet = Tail(t * 17 % Perimeter.Length, Array.IndexOf(Perimeter, key.LightIndex), Perimeter.Length, 13);
+                double comet = Tail(t * 17 % perimeter.Length, Array.IndexOf(perimeter, key.LightIndex), perimeter.Length, 13);
                 amount = comet * comet;
                 return Mix(CreativeAccent ?? Color.Crimson, Color.LemonChiffon, amount);
             case ThunderCharge:
@@ -157,7 +157,7 @@ internal sealed partial class KeyboardPreview
                 return Mix(CreativeAccent ?? Color.MediumSlateBlue, Color.White, Math.Pow(amount, 2));
             case PixelRemix:
                 double slot = t * 2.05;
-                int cluster = (int)(x / 2.4) + 9 * (row / 2);
+                int cluster = (int)(x / 2.4) + 9 * ((int)row / 2);
                 double pixel = KeyNoise(cluster + (int)slot * 131);
                 amount = Limit((pixel - .35) * 1.5) * (.26 + .74 * Math.Sin(Math.PI * Cycle(slot)));
                 return CreativeAccent ?? Spectrum(pixel * 6.28 + Math.Floor(slot) * .38);
@@ -183,33 +183,33 @@ internal sealed partial class KeyboardPreview
                 amount = Math.Max(ball, .58 * bounce);
                 return Mix(CreativeAccent ?? Color.Coral, Color.White, ball * .8);
             case TwinHeart:
-                bool left = Pixel(SmallHeart, x - 1.4, row - 1);
-                bool right = Pixel(SmallHeart, x - 9.4, row - 1);
+                bool left = Pixel(SmallHeart, x - 1.4, artRow - 1);
+                bool right = Pixel(SmallHeart, x - 9.4, artRow - 1);
                 amount = left ? .25 + .75 * Wave(t * 4) : right ? .25 + .75 * Wave(t * 4 + 1.9) : 0;
                 return CreativeAccent ?? (left ? Color.DeepPink : Color.MediumOrchid);
             case HeartEcg:
                 double ecg = Math.Abs(x - 8.3);
                 double line = 2 - 1.7 * SoftSpot(x - 7.6, 1.55) + 1.36 * SoftSpot(x - 9.0, 1.05);
                 double trace = SoftSpot(row - line, .9) * (1 - Cycle((t * 8 + 16 - x) / 16));
-                amount = Math.Max(trace, IsHeartKey(x, row) ? .40 * SoftSpot(ecg - t * 2 % 5, 1.8) : 0);
+                amount = Math.Max(trace, IsHeartKey(x, artRow) ? .40 * SoftSpot(ecg - t * 2 % 5, 1.8) : 0);
                 return Mix(CreativeAccent ?? Color.Red, Color.PaleGreen, trace);
             case HeartTrace:
                 double draw = Cycle((theta + Math.PI / 2) / (2 * Math.PI) - t * .32);
-                amount = IsHeartKey(x, row) ? .12 + .88 * SoftSpot(draw - .2, .23) : 0;
+                amount = IsHeartKey(x, artRow) ? .12 + .88 * SoftSpot(draw - .2, .23) : 0;
                 return Mix(CreativeAccent ?? Color.HotPink, Color.LightPink, amount);
             case WovenHeart:
                 double warp = Wave(x * 2 - row * 2.3 - t * 4);
                 double weft = Wave(x * 2 + row * 1.4 + t * 3);
-                amount = IsHeartKey(x, row) ? .2 + .8 * Math.Max(warp, weft) : 0;
+                amount = IsHeartKey(x, artRow) ? .2 + .8 * Math.Max(warp, weft) : 0;
                 return Mix(CreativeAccent ?? Color.Purple, Color.HotPink, warp / (.01 + warp + weft));
             case NeonHeart:
-                bool outline = IsHeartKey(x, row) && (!IsHeartKey(x + 1, row) || !IsHeartKey(x - 1, row) ||
-                    !IsHeartKey(x, row + 1) || !IsHeartKey(x, row - 1));
-                amount = outline ? .55 + .45 * Wave(theta * 3 - t * 2.8) : IsHeartKey(x, row) ? .10 : 0;
+                bool outline = IsHeartKey(x, artRow) && (!IsHeartKey(x + 1, artRow) || !IsHeartKey(x - 1, artRow) ||
+                    !IsHeartKey(x, artRow + 1) || !IsHeartKey(x, artRow - 1));
+                amount = outline ? .55 + .45 * Wave(theta * 3 - t * 2.8) : IsHeartKey(x, artRow) ? .10 : 0;
                 return Mix(CreativeAccent ?? Color.Magenta, Color.Aqua, Wave(theta - t));
             case HeartRipple:
                 double resonance = t * 1.85 % 4.2;
-                amount = IsHeartKey(x, row) ? .44 + .35 * Wave(t * 3.6) : .69 * SoftSpot(d - resonance, .46);
+                amount = IsHeartKey(x, artRow) ? .44 + .35 * Wave(t * 3.6) : .69 * SoftSpot(d - resonance, .46);
                 return Mix(CreativeAccent ?? Color.DeepPink, Color.LightSalmon, d / 3);
             case FireworkFinale:
                 double burst = Cycle(t / 2.15);
@@ -221,7 +221,7 @@ internal sealed partial class KeyboardPreview
                 return Mix(CreativeAccent ?? Color.MediumSlateBlue, Color.Gold, gold / (.01 + blue + gold));
             case HeavyRain:
                 double falling = Cycle(x * .154 + .19 * Math.Sin(x * 5) + t * .94 - row * .167);
-                amount = falling < .24 ? 1 - falling / .24 : row == 4 ? .19 * SoftSpot(falling - .86, .14) : 0;
+                amount = falling < .24 ? 1 - falling / .24 : row >= 3.8 ? .19 * SoftSpot(falling - .86, .14) : 0;
                 return Mix(CreativeAccent ?? Color.RoyalBlue, Color.LightCyan, amount);
             case RainCurtain:
                 double sheets = Wave(x * .91 - row * .65 - t * 2.8);
@@ -290,10 +290,10 @@ internal sealed partial class KeyboardPreview
                 amount = a * SoftSpot(row - soundwave, .98 + a * .33);
                 return Mix(CreativeAccent ?? Color.DeepPink, Color.Turquoise, x / 16);
             case EdgeMeter:
-                int step = Array.IndexOf(Perimeter, key.LightIndex);
-                double edge = Math.Abs(step - Perimeter.Length * .72);
-                edge = Math.Min(edge, Perimeter.Length - edge);
-                amount = step >= 0 ? a * Limit(a * Perimeter.Length * .52 - edge + .4) : 0;
+                int step = Array.IndexOf(perimeter, key.LightIndex);
+                double edge = Math.Abs(step - perimeter.Length * .72);
+                edge = Math.Min(edge, perimeter.Length - edge);
+                amount = step >= 0 ? a * Limit(a * perimeter.Length * .52 - edge + .4) : 0;
                 return Mix(CreativeAccent ?? Color.LimeGreen, Color.OrangeRed, edge / 14);
             default:
                 throw new ArgumentOutOfRangeException("Effect");

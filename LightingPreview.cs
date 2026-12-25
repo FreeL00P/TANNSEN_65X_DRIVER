@@ -75,16 +75,22 @@ internal sealed partial class KeyboardPreview : Control
             default: return AdditionalCategory(id);
         }
     }
+    internal const int BoardModeBase = 1000;
     private readonly Stopwatch elapsed = Stopwatch.StartNew();
     private readonly Timer frame = new Timer { Interval = 33 };
-    private readonly Key[][] rows;
-    private readonly PointF?[] ledPositions = new PointF?[109];
+    private KeyboardModel model;
+    private Key[][] rows;
+    private PointF?[] ledPositions;
+    private int[] arrowIndices, perimeter, clockwiseArrows, numberKeysDescending, zigzag, wasdIndices;
+    private int spaceIndex, pageUpIndex, pageDownIndex, escIndex, homeRowIndex, ledCount;
     private readonly Stopwatch pressClock = Stopwatch.StartNew();
     private readonly List<PressGlow> presses = new List<PressGlow>();
     private readonly Font keyFont = new Font("Segoe UI Semibold", 8.0f);
     private CustomEffect custom;
     private EffectFrame singleFrame;
     internal event Action<int> KeyClicked;
+    internal KeyboardModel Model { get { return model; } }
+    internal int LedCount { get { return ledCount; } }
     internal System.Collections.Generic.IEnumerable<int> LightIndices { get { return rows.SelectMany(row => row.Select(key => key.LightIndex)); } }
     private int effect;
     internal int Effect
@@ -116,24 +122,96 @@ internal sealed partial class KeyboardPreview : Control
         internal bool Connected;
     }
 
-    internal KeyboardPreview()
+    internal KeyboardPreview(KeyboardModel initialModel = KeyboardModel.Tannsen65X)
     {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         AccessibleRole = AccessibleRole.Graphic;
         Tint = Color.DeepSkyBlue;
         AccessibleName = "随设置变化的键盘灯光预览";
-        rows = new[]
+        ApplyLayout(initialModel);
+        frame.Tick += delegate { Invalidate(); };
+    }
+
+    internal void SetModel(KeyboardModel value)
+    {
+        if (model == value && rows != null) return;
+        ApplyLayout(value);
+        presses.Clear();
+        Invalidate();
+    }
+
+    private void ApplyLayout(KeyboardModel value)
+    {
+        model = value;
+        if (value == KeyboardModel.LeobogHi75C)
         {
-            Row("Esc 1 2 3 4 5 6 7 8 9 0 - = ⌫:2", 0,17,18,19,20,21,22,23,24,25,26,27,28,29),
-            Row("Tab:1.5 Q W E R T Y U I O P [ ] \\:1.5 PgUp", 37,38,39,40,41,42,43,44,45,46,47,48,49,50,32),
-            Row("Caps:1.75 A S D F G H J K L ; ' Enter:2.25 PgDn", 58,59,60,61,62,63,64,65,66,67,68,69,71,53),
-            Row("Shift:2.25 Z X C V B N M , . / Shift:1.75 ↑", 76,78,79,80,81,82,83,84,85,86,87,89,90),
-            Row("Ctrl:1.25 Win:1.25 Alt:1.25 Space:6.25 Alt Fn Ctrl ← ↓ →", 95,96,97,98,99,100,103,104,105,106)
-        };
+            ledCount = KeyboardHi75C.LedCount;
+            rows = new[]
+            {
+                Hi75Row(new[] {
+                    new Key("Esc", 0f, 1f, 0),
+                    new Key("F1", 1.5f, 1f, 12), new Key("F2", 2.5f, 1f, 18), new Key("F3", 3.5f, 1f, 24), new Key("F4", 4.5f, 1f, 30),
+                    new Key("F5", 6.0f, 1f, 36), new Key("F6", 7.0f, 1f, 42), new Key("F7", 8.0f, 1f, 48), new Key("F8", 9.0f, 1f, 54),
+                    new Key("F9", 10.5f, 1f, 60), new Key("F10", 11.5f, 1f, 66), new Key("F11", 12.5f, 1f, 72), new Key("F12", 13.5f, 1f, 78),
+                    new Key("旋钮", 15.25f, 1f, 84)
+                }),
+                Row("` 1 2 3 4 5 6 7 8 9 0 - = ⌫:2 Del", 1,7,13,19,25,31,37,43,49,55,61,67,73,79,85),
+                Row("Tab:1.5 Q W E R T Y U I O P [ ] \\:1.5 End", 2,8,14,20,26,32,38,44,50,56,62,68,74,80,86),
+                Row("Caps:1.75 A S D F G H J K L ; ' Enter:2.25 PgUp", 3,9,15,21,27,33,39,45,51,57,63,69,81,87),
+                Row("Shift:2.25 Z X C V B N M , . / Shift:1.75 ↑ PgDn", 4,10,16,22,28,34,40,46,52,58,64,70,82,88),
+                Row("Ctrl:1.25 Win:1.25 Alt:1.25 Space:6.25 Alt Fn Ctrl ← ↓ →", 5,11,17,35,53,59,65,77,83,89)
+            };
+            arrowIndices = new[] { 77, 82, 89, 83 };
+            clockwiseArrows = new[] { 82, 89, 83, 77 };
+            perimeter = new[] { 0,12,18,24,30,36,42,48,54,60,66,72,78,84,85,86,87,88,89,83,77,65,59,53,35,17,11,5,4,3,2,1 };
+            numberKeysDescending = new[] { 55,49,43,37,31,25,19,13,7,61 };
+            zigzag = new[] { 25,32,33,28,51,58,35 };
+            wasdIndices = new[] { 14, 9, 15, 21 };
+            spaceIndex = 35;
+            pageUpIndex = 87;
+            pageDownIndex = 88;
+            escIndex = 0;
+            homeRowIndex = 3;
+        }
+        else
+        {
+            ledCount = 109;
+            rows = new[]
+            {
+                Row("Esc 1 2 3 4 5 6 7 8 9 0 - = ⌫:2", 0,17,18,19,20,21,22,23,24,25,26,27,28,29),
+                Row("Tab:1.5 Q W E R T Y U I O P [ ] \\:1.5 PgUp", 37,38,39,40,41,42,43,44,45,46,47,48,49,50,32),
+                Row("Caps:1.75 A S D F G H J K L ; ' Enter:2.25 PgDn", 58,59,60,61,62,63,64,65,66,67,68,69,71,53),
+                Row("Shift:2.25 Z X C V B N M , . / Shift:1.75 ↑", 76,78,79,80,81,82,83,84,85,86,87,89,90),
+                Row("Ctrl:1.25 Win:1.25 Alt:1.25 Space:6.25 Alt Fn Ctrl ← ↓ →", 95,96,97,98,99,100,103,104,105,106)
+            };
+            arrowIndices = new[] { 104, 90, 106, 105 };
+            clockwiseArrows = new[] { 90, 106, 105, 104 };
+            perimeter = new[] { 0,17,18,19,20,21,22,23,24,25,26,27,28,29,32,53,90,106,105,104,103,100,99,98,97,96,95,76,58,37 };
+            numberKeysDescending = new[] { 25,24,23,22,21,20,19,18,17,26 };
+            zigzag = new[] { 20,42,63,81,67,86,98 };
+            wasdIndices = new[] { 39, 59, 60, 61 };
+            spaceIndex = 98;
+            pageUpIndex = 32;
+            pageDownIndex = 53;
+            escIndex = 0;
+            homeRowIndex = 2;
+        }
+        ledPositions = new PointF?[ledCount];
         for (int row = 0; row < rows.Length; row++)
         foreach (var key in rows[row])
             ledPositions[key.LightIndex] = new PointF(key.Start + key.Width / 2, row);
-        frame.Tick += delegate { Invalidate(); };
+    }
+
+    private static Key[] Hi75Row(Key[] keys) { return keys; }
+
+    private double RowCoord(int row)
+    {
+        return rows.Length <= 1 ? 0 : row * (4.0 / (rows.Length - 1));
+    }
+
+    private int ArtRow(int row)
+    {
+        return rows.Length == 6 ? row - 1 : row;
     }
 
     internal void PressKey(int led)
@@ -237,7 +315,8 @@ internal sealed partial class KeyboardPreview : Control
         {
             var pieces = parts[index].Split(':');
             float width = pieces.Length == 2 ? float.Parse(pieces[1], System.Globalization.CultureInfo.InvariantCulture) : 1;
-            if (index == parts.Length - 1 && (pieces[0] == "PgUp" || pieces[0] == "PgDn" || pieces[0] == "↑") || pieces[0] == "←")
+            if (index == parts.Length - 1 && (pieces[0] == "PgUp" || pieces[0] == "PgDn" || pieces[0] == "Del" || pieces[0] == "End" || pieces[0] == "↑") ||
+                pieces[0] == "←" || (pieces[0] == "↑" && index == parts.Length - 2))
                 position += .25f;
             row[index] = new Key(pieces[0], position, width, lightIndices[index]);
             position += width;
@@ -267,7 +346,7 @@ internal sealed partial class KeyboardPreview : Control
             (int)(135 + 120 * Math.Cos(phase + 2.094)));
     }
 
-    private static Color AuroraLight(double x, int row, double t, Color? accent, out double amount)
+    private static Color AuroraLight(double x, double row, double t, Color? accent, out double amount)
     {
         double wave = .5 + .5 * Math.Cos(x * .58 - t * 3 + row * .48);
         amount = Limit((wave - .22) / .78);
@@ -277,11 +356,6 @@ internal sealed partial class KeyboardPreview : Control
     }
 
     private static readonly string[] HeartShape = { "0110110", "1111111", "1111111", "0111110", "0001000" };
-    private static readonly int[] ArrowIndices = { 104, 90, 106, 105 };
-    private static readonly int[] Perimeter = { 0,17,18,19,20,21,22,23,24,25,26,27,28,29,32,53,90,106,105,104,103,100,99,98,97,96,95,76,58,37 };
-    private static readonly int[] ClockwiseArrows = { 90,106,105,104 };
-    private static readonly int[] NumberKeysDescending = { 25,24,23,22,21,20,19,18,17,26 };
-    private static readonly int[] Zigzag = { 20,42,63,81,67,86,98 };
     private static readonly string[] ButterflyShape = { "110000011", "111010111", "011111110", "110111011", "010010010" };
     private static readonly string[] RocketShape = { "00100", "01110", "01110", "11111", "00100" };
     private static readonly string[] FaceShape = { "0111110", "1000001", "1000001", "1010101", "0101010" };
@@ -309,20 +383,26 @@ internal sealed partial class KeyboardPreview : Control
         return row >= 0 && row < image.Length && column >= 0 && column < image[row].Length && image[row][column] == '1';
     }
 
-    private Color Light(Key key, int row, double t, out double amount)
+    private Color Light(Key key, int rawRow, double t, out double amount)
     {
         double x = key.Start + key.Width / 2;
-        if (Effect == AiStatusEffect) return AiStatusLight(key, x, row, out amount);
+        double row = RowCoord(rawRow);
+        int artRow = ArtRow(rawRow);
+        if (Effect == AiStatusEffect) return AiStatusLight(key, x, rawRow, out amount);
         if (Effect >= PrismDrop && Effect <= GravityLens) return MusicShowLight(key, x, row, t, out amount);
-        if (Effect >= OceanWave && Effect <= EdgeMeter) return AdditionalLight(key, x, row, t, out amount);
+        if (Effect >= OceanWave && Effect <= EdgeMeter) return AdditionalLight(key, x, row, artRow, t, out amount);
         double distance = Math.Sqrt(Math.Pow((x - 7.7) / 2.2, 2) + Math.Pow(row - 2, 2));
         double wave = .5 + .5 * Math.Cos(x * .58 - t * 3 + row * .48);
-        Color shade = Effect == 2 || Effect == 9 || Effect == 12 ? Spectrum(x * .44 + row * .26 - t * 2.2) : Tint;
+        int effectiveEffect = Effect >= BoardModeBase ? MapHi75BoardPreview(Effect - BoardModeBase) : Effect;
+        bool rainbowBoard = Effect >= BoardModeBase
+            ? !KeyboardHi75C.ModeSupportsColor(Effect - BoardModeBase)
+            : (Effect == 2 || Effect == 9 || Effect == 12);
+        Color shade = rainbowBoard ? Spectrum(x * .44 + row * .26 - t * 2.2) : Tint;
         amount = .7;
-        switch (Effect)
+        switch (effectiveEffect)
         {
             case Heart:
-                bool inHeart = IsHeartKey(x, row);
+                bool inHeart = IsHeartKey(x, artRow);
                 double loop = t % 4.1;
                 double tip = 19 * loop / 2.2 - 2.4;
                 double trail = tip - x;
@@ -349,11 +429,11 @@ internal sealed partial class KeyboardPreview : Control
                 double height = launch * 3.2;
                 double plume = Limit(1 - Math.Abs(x - 6.9) / (1.65 + row * .52));
                 double climb = Limit(1 - Math.Abs((4 - row) - height) * .65);
-                amount = key.LightIndex == 98 ? Limit(1 - launch / 1.5) : plume * climb;
+                amount = key.LightIndex == spaceIndex ? Limit(1 - launch / 1.5) : plume * climb;
                 return Mix(CreativeAccent ?? Color.OrangeRed, Color.White, climb * .78);
             case ArrowCascade:
                 int arrow = (int)(t * 1.8) % 4;
-                int arrowId = ArrowIndices[arrow];
+                int arrowId = arrowIndices[arrow];
                 double sweep = (t * 7.2) % 17;
                 amount = key.LightIndex == arrowId ? 1 : .82 * Limit(1 - Math.Abs((arrow == 0 ? 16 - x : x) - sweep) * .27);
                 return CreativeAccent ?? Color.FromArgb(59, 246, 188);
@@ -382,7 +462,7 @@ internal sealed partial class KeyboardPreview : Control
                 amount = Limit(lift - (4 - row));
                 return Mix(CreativeAccent ?? Color.FromArgb(62, 234, 135), Color.FromArgb(255, 130, 75), (4 - row) / 4.0);
             case Chess:
-                bool square = ((row + (int)x + (int)(t / 1.45)) & 1) == 0;
+                bool square = ((rawRow + (int)x + (int)(t / 1.45)) & 1) == 0;
                 amount = square ? .46 + .49 * wave : .33 + .36 * (1 - wave);
                 return square ? CreativeAccent ?? Color.FromArgb(78, 222, 229) : Color.FromArgb(215, 101, 254);
             case Tide:
@@ -399,7 +479,7 @@ internal sealed partial class KeyboardPreview : Control
                 double pour = t % 5.8 / 5.8;
                 double fromNeck = Math.Abs(row - 2);
                 bool inGlass = Math.Abs(x - 8) <= .6 + fromNeck * 1.74;
-                double flow = row == 2 ? .5 + .35 * Math.Cos(t * 9) : row < 2
+                double flow = Math.Abs(row - 2) < .35 ? .5 + .35 * Math.Cos(t * 9) : row < 2
                     ? Limit(1 - pour * 2 + .25 * row) : Limit(pour * 2 - (4 - row) * .55);
                 amount = inGlass ? flow : 0;
                 return CreativeAccent ?? Color.FromArgb(255, 202, 92);
@@ -410,13 +490,13 @@ internal sealed partial class KeyboardPreview : Control
                 amount = Math.Max(cyanTail, peachTail);
                 return cyanTail >= peachTail ? CreativeAccent ?? Color.FromArgb(83, 233, 255) : Color.FromArgb(255, 148, 102);
             case GameKeys:
-                bool movement = key.LightIndex == 39 || key.LightIndex == 59 || key.LightIndex == 60 || key.LightIndex == 61;
-                bool direction = key.LightIndex == 90 || key.LightIndex >= 104;
-                amount = movement || direction ? .66 + .34 * wave : key.LightIndex == 98 ? .51 + .34 * wave : 0;
+                bool movement = Array.IndexOf(wasdIndices, key.LightIndex) >= 0;
+                bool direction = Array.IndexOf(clockwiseArrows, key.LightIndex) >= 0;
+                amount = movement || direction ? .66 + .34 * wave : key.LightIndex == spaceIndex ? .51 + .34 * wave : 0;
                 return movement ? CreativeAccent ?? Color.FromArgb(78, 251, 137) : direction ? Color.FromArgb(105, 146, 255) : Color.White;
             case PageBeacon:
                 bool fromTop = (int)(t / 2.9) % 2 == 0;
-                int marker = fromTop ? 32 : 53;
+                int marker = fromTop ? pageUpIndex : pageDownIndex;
                 double line = Limit(1 - Math.Abs((15.8 - x) - (t % 2.9) * 6.0) * .46 - Math.Abs(row - (fromTop ? 1 : 2)) * .48);
                 amount = key.LightIndex == marker ? .65 + .35 * wave : line;
                 return CreativeAccent ?? (fromTop ? Color.FromArgb(126, 170, 255) : Color.FromArgb(255, 132, 188));
@@ -440,13 +520,13 @@ internal sealed partial class KeyboardPreview : Control
                 double takeoff = t % 3.6;
                 double laneX = 6.9 + Math.Max(0, takeoff - 1.1) * 3.8;
                 double lanes = Math.Max(SoftSpot(x - laneX - 1.65, .83), SoftSpot(x - laneX + 1.65, .83));
-                amount = key.LightIndex == 98 ? Limit(1 - takeoff / 1.55)
+                amount = key.LightIndex == spaceIndex ? Limit(1 - takeoff / 1.55)
                     : lanes * SoftSpot(4 - row - takeoff * 1.65, 1.1) * Limit(1.8 - takeoff * .38);
-                return key.LightIndex == 98 ? Color.FromArgb(255, 206, 104) : CreativeAccent ?? Color.FromArgb(76, 237, 204);
+                return key.LightIndex == spaceIndex ? Color.FromArgb(255, 206, 104) : CreativeAccent ?? Color.FromArgb(76, 237, 204);
             case ArrowOrbit:
-                double arrowPhase = t * 2.1 % ClockwiseArrows.Length;
-                int arrowIndex = Array.IndexOf(ClockwiseArrows, key.LightIndex);
-                double orbitGlow = Tail(arrowPhase, arrowIndex, ClockwiseArrows.Length, 2.05);
+                double arrowPhase = t * 2.1 % clockwiseArrows.Length;
+                int arrowIndex = Array.IndexOf(clockwiseArrows, key.LightIndex);
+                double orbitGlow = Tail(arrowPhase, arrowIndex, clockwiseArrows.Length, 2.05);
                 double turn = t * 1.8;
                 double rotor = SoftSpot(x - (13.4 + 1.95 * Math.Cos(turn)), 1.3) *
                     SoftSpot(row - (3.0 + 1.1 * Math.Sin(turn)), 1.02);
@@ -454,28 +534,29 @@ internal sealed partial class KeyboardPreview : Control
                 return Mix(CreativeAccent ?? Color.FromArgb(49, 224, 244), Color.FromArgb(173, 118, 255), orbitGlow);
             case TwinTrains:
                 double train = t * 5.1 % 23;
-                double railDistance = train - (row == 1 ? x + 2 : 18 - x);
-                amount = (row == 1 || row == 3) && railDistance >= -.62 ? Limit(1 - railDistance / 4.8) : 0;
-                return row == 1 ? CreativeAccent ?? Color.FromArgb(82, 227, 158) : Color.FromArgb(255, 126, 84);
+                bool topRail = artRow == 1, botRail = artRow == 3;
+                double railDistance = train - (topRail ? x + 2 : 18 - x);
+                amount = (topRail || botRail) && railDistance >= -.62 ? Limit(1 - railDistance / 4.8) : 0;
+                return topRail ? CreativeAccent ?? Color.FromArgb(82, 227, 158) : Color.FromArgb(255, 126, 84);
             case Brackets:
                 double gap = 2 + 5.6 * (.5 + .5 * Math.Cos(t * 1.8));
                 double edge = Math.Abs(x - 8);
                 double vertical = SoftSpot(edge - gap, 1.03);
-                double hook = row == 1 || row == 3 ? SoftSpot(edge - gap + .82, 1.02) : 0;
-                amount = row >= 1 && row <= 3 ? Math.Max(vertical, hook) : 0;
+                double hook = artRow == 1 || artRow == 3 ? SoftSpot(edge - gap + .82, 1.02) : 0;
+                amount = artRow >= 1 && artRow <= 3 ? Math.Max(vertical, hook) : 0;
                 return x < 8 ? CreativeAccent ?? Color.FromArgb(91, 165, 255) : Color.FromArgb(239, 111, 225);
             case Countdown:
                 double count = t * 1.75 % 11;
-                int digit = Array.IndexOf(NumberKeysDescending, key.LightIndex);
+                int digit = Array.IndexOf(numberKeysDescending, key.LightIndex);
                 double delay = count - digit;
                 amount = digit >= 0 && delay >= -.16 ? Limit(1 - Math.Max(0, delay) / 1.65)
-                    : key.LightIndex == 98 ? SoftSpot(count - 10.3, .8) : 0;
+                    : key.LightIndex == spaceIndex ? SoftSpot(count - 10.3, .8) : 0;
                 return Mix(CreativeAccent ?? Color.FromArgb(81, 231, 152), Color.FromArgb(255, 123, 69), count / 10);
             case Lightning:
                 double zig = t % 3.4 * 3.0;
-                int step = Array.IndexOf(Zigzag, key.LightIndex);
+                int step = Array.IndexOf(zigzag, key.LightIndex);
                 double shock = SoftSpot(zig - 6.0, 1.65) * SoftSpot(x - 6.9, 2.8);
-                amount = step >= 0 ? SoftSpot(step - zig, 2.1) : row == 4 ? shock * .75 : 0;
+                amount = step >= 0 ? SoftSpot(step - zig, 2.1) : rawRow == rows.Length - 1 ? shock * .75 : 0;
                 return Mix(CreativeAccent ?? Color.FromArgb(125, 140, 255), Color.FromArgb(240, 238, 255), amount * .9);
             case Sunrise:
                 double solarY = 4.25 - 3.8 * (.5 - .5 * Math.Cos(t * 1.15));
@@ -498,24 +579,24 @@ internal sealed partial class KeyboardPreview : Control
                 amount = Math.Max(firstGem, secondGem);
                 return firstGem >= secondGem ? CreativeAccent ?? Color.FromArgb(103, 250, 171) : Color.FromArgb(236, 126, 255);
             case BorderChase:
-                double around = t * 8 % Perimeter.Length;
-                int borderKey = Array.IndexOf(Perimeter, key.LightIndex);
-                amount = Tail(around, borderKey, Perimeter.Length, 6.0);
+                double around = t * 8 % perimeter.Length;
+                int borderKey = Array.IndexOf(perimeter, key.LightIndex);
+                amount = Tail(around, borderKey, perimeter.Length, 6.0);
                 return Mix(CreativeAccent ?? Color.FromArgb(255, 133, 99), Color.FromArgb(255, 235, 163), amount);
             case PageWaterfall:
                 double pageFlow = t % 4.6;
                 double pageLine = 15.7 - 4.7 * pageFlow;
                 double falling = SoftSpot(row - (pageFlow * 1.2 + .65), 1.25) * SoftSpot(x - pageLine, 3.05);
-                amount = key.LightIndex == 32 ? SoftSpot(pageFlow, 1.3)
-                    : key.LightIndex == 53 ? SoftSpot(pageFlow - .83, 1.42) : falling;
+                amount = key.LightIndex == pageUpIndex ? SoftSpot(pageFlow, 1.3)
+                    : key.LightIndex == pageDownIndex ? SoftSpot(pageFlow - .83, 1.42) : falling;
                 return Mix(CreativeAccent ?? Color.FromArgb(48, 175, 255), Color.FromArgb(142, 245, 221), row / 4.0);
             case MusicHeart:
-                amount = IsHeartKey(x, row) ? AudioLevel * (.58 + .42 * Limit(AudioLevel * 2 - distance * .33)) : 0;
+                amount = IsHeartKey(x, artRow) ? AudioLevel * (.58 + .42 * Limit(AudioLevel * 2 - distance * .33)) : 0;
                 return Mix(CreativeAccent ?? Color.FromArgb(255, 61, 122), Color.FromArgb(255, 147, 137), AudioLevel);
             case MusicRunway:
                 double meter = AudioLevel * 7.8;
-                bool rail = row == 1 || row == 3;
-                amount = key.LightIndex == 98 ? AudioLevel : rail ? Limit(meter - Math.Abs(x - 7.6)) * AudioLevel : 0;
+                bool rail = artRow == 1 || artRow == 3;
+                amount = key.LightIndex == spaceIndex ? AudioLevel : rail ? Limit(meter - Math.Abs(x - 7.6)) * AudioLevel : 0;
                 return Mix(CreativeAccent ?? Color.FromArgb(100, 244, 172), Color.FromArgb(251, 124, 92), Math.Abs(x - 7.6) / 8.0);
             case MusicStars:
                 double star = .5 + .5 * Math.Sin(key.LightIndex * 2.399 + t * 2.2);
@@ -562,11 +643,11 @@ internal sealed partial class KeyboardPreview : Control
                     (.86 - .36 * (cornersPhase % 1.4));
                 return CreativeAccent ?? Spectrum(quadrant * 1.55);
             case Navigation:
-                bool arrowKey = Array.IndexOf(ClockwiseArrows, key.LightIndex) >= 0;
-                bool pageKey = key.LightIndex == 32 || key.LightIndex == 53;
+                bool arrowKey = Array.IndexOf(clockwiseArrows, key.LightIndex) >= 0;
+                bool pageKey = key.LightIndex == pageUpIndex || key.LightIndex == pageDownIndex;
                 double nav = t % 3.2;
                 amount = arrowKey ? .44 + .56 * SoftSpot(nav - 2.15, 1.4)
-                    : pageKey ? .24 + .76 * SoftSpot(nav - (key.LightIndex == 32 ? .53 : 1.28), .78) : 0;
+                    : pageKey ? .24 + .76 * SoftSpot(nav - (key.LightIndex == pageUpIndex ? .53 : 1.28), .78) : 0;
                 return pageKey ? Color.FromArgb(104, 156, 255) : CreativeAccent ?? Color.FromArgb(81, 242, 168);
             case Lake:
                 double lakeTime = t * 1.8 % 7.1;
@@ -582,7 +663,7 @@ internal sealed partial class KeyboardPreview : Control
                 double towerX = rightTower ? 15.65 : .45;
                 double beamX = Math.Abs(x - towerX);
                 double beamY = rightTower ? 1.25 : .4;
-                bool source = rightTower ? key.LightIndex == 32 : key.LightIndex == 0;
+                bool source = rightTower ? key.LightIndex == pageUpIndex : key.LightIndex == escIndex;
                 amount = source ? SoftSpot(signal, 1.55) : SoftSpot(beamX - signal * 5.4, 2.8) *
                     SoftSpot(row - beamY - beamX * .12, .93) * Limit(1 - signal / 3.9);
                 return source ? Color.FromArgb(255, 230, 174) : CreativeAccent ?? Color.FromArgb(101, 176, 255);
@@ -601,7 +682,7 @@ internal sealed partial class KeyboardPreview : Control
             case Butterfly:
                 double wingBeat = .5 + .5 * Math.Cos(t * 2.8);
                 double wingX = (x - 8) / (.73 + .34 * wingBeat) + 4.5;
-                bool butterfly = Pixel(ButterflyShape, wingX, row);
+                bool butterfly = Pixel(ButterflyShape, wingX, artRow);
                 double wingFade = Limit(Math.Abs(x - 8) / 4.5);
                 amount = butterfly ? .62 + .38 * wingBeat * wingFade : 0;
                 return Mix(CreativeAccent ?? Color.FromArgb(235, 85, 254), Color.FromArgb(75, 237, 244), wingFade);
@@ -609,19 +690,19 @@ internal sealed partial class KeyboardPreview : Control
                 double rocketTime = t % 4.35;
                 int liftRows = (int)(rocketTime * 1.9) - 1;
                 double rocketX = x - (5.5 + rocketTime * .52);
-                bool rocket = Pixel(RocketShape, rocketX, row + liftRows);
+                bool rocket = Pixel(RocketShape, rocketX, artRow + liftRows);
                 double burn = SoftSpot(x - (8 + rocketTime * .52), 1.14) *
                     SoftSpot(row + liftRows - 4.5, 1.5) * Limit(1 - rocketTime / 4.35);
                 amount = rocket ? .92 : burn;
-                return rocket && row + liftRows < 4 ? CreativeAccent ?? Color.FromArgb(97, 213, 254)
+                return rocket && artRow + liftRows < 4 ? CreativeAccent ?? Color.FromArgb(97, 213, 254)
                     : Mix(Color.OrangeRed, Color.Gold, burn);
             case PixelSmile:
                 double faceX = x - (4.2 + Math.Sin(t * .78) * .75);
                 int eyeColumn = (int)Math.Floor(faceX);
                 bool wink = t % 4.2 >= 3.36 && t % 4.2 <= 3.95;
-                bool eye = row == 1 && (eyeColumn == 2 || eyeColumn == 4 && !wink);
-                bool smile = row == 4 && eyeColumn == 3;
-                amount = eye || smile ? .96 : Pixel(FaceShape, faceX, row) ? .70 : 0;
+                bool eye = artRow == 1 && (eyeColumn == 2 || eyeColumn == 4 && !wink);
+                bool smile = artRow == 4 && eyeColumn == 3;
+                amount = eye || smile ? .96 : Pixel(FaceShape, faceX, artRow) ? .70 : 0;
                 return eye ? Color.FromArgb(255, 151, 107) : CreativeAccent ?? Color.FromArgb(255, 215, 105);
             case Peacock:
                 double fanX = (x - 8) / 2.55, fanY = 4.4 - row;
@@ -630,14 +711,14 @@ internal sealed partial class KeyboardPreview : Control
                 double feather = Math.Pow(Math.Abs(Math.Cos(fanAngle * 7.3)), 4);
                 double arc = SoftSpot(Math.Sqrt(fanX * fanX + fanY * fanY) - 3.24, 1.36);
                 amount = Math.Abs(fanAngle) < openFan ? arc * (.24 + .76 * feather) : 0;
-                if (key.LightIndex == 98) amount = .59 + .38 * wave;
+                if (key.LightIndex == spaceIndex) amount = .59 + .38 * wave;
                 return Mix(CreativeAccent ?? Color.FromArgb(64, 225, 177), Spectrum(fanAngle * 2.4 + t), feather);
             case PixelNote:
                 double noteBounce = t % 3.6;
                 int noteOffset = (int)Math.Round(-1.35 * Math.Sin(noteBounce / 3.6 * Math.PI));
                 double noteX = x - (4.05 + noteBounce * 1.6);
-                bool note = Pixel(NoteShape, noteX, row - noteOffset);
-                bool noteEcho = Pixel(NoteShape, noteX + 2.3, row - noteOffset);
+                bool note = Pixel(NoteShape, noteX, artRow - noteOffset);
+                bool noteEcho = Pixel(NoteShape, noteX + 2.3, artRow - noteOffset);
                 amount = note ? .93 : noteEcho ? .26 : 0;
                 return note ? CreativeAccent ?? Color.FromArgb(144, 251, 109) : Color.FromArgb(89, 189, 255);
             case MoonPhases:
@@ -672,9 +753,9 @@ internal sealed partial class KeyboardPreview : Control
                 amount = Math.Max(verticalLaser, horizontalLaser * .82);
                 return Mix(CreativeAccent ?? Color.FromArgb(255, 68, 166), Color.FromArgb(94, 254, 139), horizontalLaser);
             case Race:
-                int track = Array.IndexOf(Perimeter, key.LightIndex);
-                double raceA = Tail(t * 9.4 % Perimeter.Length, track, Perimeter.Length, 4.4);
-                double raceB = Tail((t * 7.7 + Perimeter.Length * .46) % Perimeter.Length, track, Perimeter.Length, 4.1);
+                int track = Array.IndexOf(perimeter, key.LightIndex);
+                double raceA = Tail(t * 9.4 % perimeter.Length, track, perimeter.Length, 4.4);
+                double raceB = Tail((t * 7.7 + perimeter.Length * .46) % perimeter.Length, track, perimeter.Length, 4.1);
                 amount = Math.Max(raceA, raceB);
                 return raceA >= raceB ? CreativeAccent ?? Color.FromArgb(60, 232, 255) : Color.FromArgb(255, 109, 63);
             case ArrowBlades:
@@ -683,20 +764,20 @@ internal sealed partial class KeyboardPreview : Control
                 double bladeProgress = (bladeTime % 1.35) * 1.3;
                 double bladeDistance = Math.Abs(x - 14.72) / 4.2 + Math.Abs(row - 3.5) * .48;
                 bool bladeSide = bladeDirection == 0 ? row <= 3 : bladeDirection == 1 ? x >= 14.2 :
-                    bladeDirection == 2 ? row == 4 : x <= 14.1;
-                amount = key.LightIndex == ClockwiseArrows[bladeDirection] ? .98
+                    bladeDirection == 2 ? rawRow == rows.Length - 1 : x <= 14.1;
+                amount = key.LightIndex == clockwiseArrows[bladeDirection] ? .98
                     : bladeSide ? .91 * SoftSpot(bladeDistance - bladeProgress, .66) : 0;
                 return CreativeAccent ?? Spectrum(bladeDirection * 1.38 + bladeProgress * .26);
             case PagePortal:
                 double portalTime = t % 4.4;
-                int entry = portalTime < 2.2 ? 32 : 53;
-                int exit = entry == 32 ? 53 : 32;
+                int entry = portalTime < 2.2 ? pageUpIndex : pageDownIndex;
+                int exit = entry == pageUpIndex ? pageDownIndex : pageUpIndex;
                 double portalTravel = portalTime % 2.2;
                 double transfer = Math.Max(0, Math.Sin(portalTravel / 2.2 * Math.PI));
                 double tunnelX = 15.7 - transfer * 5.9;
                 amount = key.LightIndex == entry ? SoftSpot(portalTravel, .84)
                     : key.LightIndex == exit ? SoftSpot(portalTravel - 1.72, .75)
-                    : transfer * SoftSpot(x - tunnelX, 2.1) * SoftSpot(row - (entry == 32 ? 1.55 : 2.1), .95);
+                    : transfer * SoftSpot(x - tunnelX, 2.1) * SoftSpot(row - (entry == pageUpIndex ? 1.55 : 2.1), .95);
                 return Mix(CreativeAccent ?? Color.FromArgb(116, 91, 255), Color.FromArgb(46, 238, 226), transfer);
             case MatrixRain:
                 int stream = (int)(x + .14);
@@ -738,7 +819,7 @@ internal sealed partial class KeyboardPreview : Control
                 amount = AudioLevel * (SoftSpot(tunnelDist - tunnelRing, .93) + .32 * SoftSpot(tunnelDist - tunnelRing + .94, .71));
                 return Mix(CreativeAccent ?? Color.FromArgb(53, 227, 255), Color.FromArgb(244, 83, 222), Limit(tunnelDist / 3));
             case MusicTiles:
-                int block = ((int)(x * .65) + row * 7) % 11;
+                int block = ((int)(x * .65) + rawRow * 7) % 11;
                 double tileThreshold = .25 + .75 * (.5 + .5 * Math.Cos(block * 2.29 + t * 2.08));
                 amount = AudioLevel * SoftSpot(AudioLevel - tileThreshold, .25);
                 return CreativeAccent ?? Spectrum(block * .65 + row * .22);
@@ -775,13 +856,39 @@ internal sealed partial class KeyboardPreview : Control
             case 9: amount = .38 + .62 * wave; return shade;
             case 10: amount = Limit(1 - Math.Abs(Math.Abs(x - 7.7) - t * 6.0 % 8.2) * .95); break;
             case 11:
-                double index = row * 16 + (row % 2 == 0 ? x : 16 - x);
-                double tail = (t * 24 - index + 80) % 80;
+                double index = rawRow * 16 + (rawRow % 2 == 0 ? x : 16 - x);
+                double totalSpan = rows.Length * 16;
+                double tail = (t * 24 - index + totalSpan) % totalSpan;
                 amount = Limit(1 - tail / 13);
                 break;
             case 12: amount = .2 + .8 * Limit(1 - Math.Abs(distance - (4.6 - t * 2.4 % 4.6)) * .9); return shade;
         }
         return shade;
+    }
+
+    private static int MapHi75BoardPreview(int hi75ModeIndex)
+    {
+        switch (hi75ModeIndex)
+        {
+            case 0: return 6;  // 常亮 -> Static
+            case 1: return 5;  // 呼吸 -> Breathing
+            case 2: return 0;  // 随波逐流 -> Wave
+            case 3: return 7;  // 如影随形 -> Ripple
+            case 4: return 4;  // 一触即发 -> Single-key
+            case 5: return 2;  // 光谱循环 -> Spectrum
+            case 6: return 8;  // 繁星点点 -> Starlight
+            case 7: return 1;  // 踏雪无痕 -> Shimmer
+            case 8: return 9;  // 彩泉涌动 -> Fountain
+            case 9: return 10; // 激光射线 -> Cross beam
+            case 10: return 11; // 峰回路转 -> Snake
+            case 11: return 1;  // 波光粼粼 -> Shimmer
+            case 12: return 3;  // 潮起潮落 -> Tide
+            case 13: return 0;  // 斜风细雨 -> Diagonal wave
+            case 14: return 9;  // 百花争艳 -> Blossom
+            case 15: return 12; // 旋转风车 -> Spiral
+            case 16: return 12; // 汇聚流光 -> Converge
+            default: return 6;
+        }
     }
 
     internal void SetCustom(CustomEffect animation, EffectFrame still)
@@ -801,9 +908,11 @@ internal sealed partial class KeyboardPreview : Control
 
     private byte[] RenderFrame(double time, EffectFrame selected, bool fullBrightness)
     {
-        var frameData = selected == null ? new byte[436] : (byte[])selected.Colors.Clone();
+        int expectedBytes = ledCount * 4;
+        var frameData = new byte[expectedBytes];
         if (selected != null)
         {
+            Buffer.BlockCopy(selected.Colors, 0, frameData, 0, Math.Min(selected.Colors.Length, expectedBytes));
             if (fullBrightness) return frameData;
             for (int offset = 0; offset < frameData.Length; offset += 4)
             for (int channel = 0; channel < 3; channel++)
@@ -829,7 +938,7 @@ internal sealed partial class KeyboardPreview : Control
                 if (Effect == AuroraRipple)
                 {
                     double ambient;
-                    Color baseTint = AuroraLight(x, row, time, null, out ambient);
+                    Color baseTint = AuroraLight(x, RowCoord(row), time, null, out ambient);
                     Color upper = Mix(Color.Black, tint, amount);
                     Color lower = Mix(Color.Black, baseTint, ambient * .40);
                     tint = Color.FromArgb(Math.Max(upper.R, lower.R), Math.Max(upper.G, lower.G), Math.Max(upper.B, lower.B));
@@ -865,7 +974,7 @@ internal sealed partial class KeyboardPreview : Control
     }
 #endif
 
-    private float KeyUnit { get { return Math.Min((ClientSize.Width - 37) / 16.25f, (ClientSize.Height - 31) / 5f); } }
+    private float KeyUnit { get { return Math.Min((ClientSize.Width - 37) / 16.25f, (ClientSize.Height - 31) / (float)rows.Length); } }
 
     protected override void OnMouseDown(MouseEventArgs e)
     {
@@ -874,7 +983,7 @@ internal sealed partial class KeyboardPreview : Control
         float unit = KeyUnit;
         if (clicked == null || e.Button != MouseButtons.Left || unit < 3) return;
         float x = (e.X - (ClientSize.Width - unit * 16.25f) / 2) / unit;
-        int row = (int)Math.Floor((e.Y - (ClientSize.Height - unit * 5) / 2) / unit);
+        int row = (int)Math.Floor((e.Y - (ClientSize.Height - unit * rows.Length) / 2) / unit);
         if (row < 0 || row >= rows.Length) return;
         foreach (var key in rows[row])
         {
@@ -894,8 +1003,8 @@ internal sealed partial class KeyboardPreview : Control
         using (var backdrop = new LinearGradientBrush(surface, Color.FromArgb(29, 39, 68), Color.FromArgb(14, 20, 37), 32))
         using (var stage = LightingTheme.Rounded(surface, 15))
             g.FillPath(backdrop, stage);
-        g.TranslateTransform((ClientSize.Width - unit * 16.25f) / 2, (ClientSize.Height - unit * 5) / 2);
-        var tray = new RectangleF(-8, -8, unit * 16.25f + 16, unit * 5 + 16);
+        g.TranslateTransform((ClientSize.Width - unit * 16.25f) / 2, (ClientSize.Height - unit * rows.Length) / 2);
+        var tray = new RectangleF(-8, -8, unit * 16.25f + 16, unit * rows.Length + 16);
         using (var shell = LightingTheme.Rounded(tray, 12))
         using (var shellFill = new SolidBrush(Color.FromArgb(13, 20, 38)))
         using (var shellEdge = new Pen(Color.FromArgb(60, 72, 105)))
@@ -985,15 +1094,18 @@ internal sealed class LivePreviewOutput
     {
         try
         {
-            using (var device = await Task.Run(() => Keyboard65X.Open()))
+            using (var device = await Task.Run(() => KeyboardFactory.Open(preview.Model)))
             {
                 if (stopRequested) return;
                 ExceptionDispatchInfo failure = null;
+                int intervalMs = device.Profile.LiveFrameIntervalMs;
+                int keepAliveMs = device.Profile.LiveKeepAliveMs;
                 try
                 {
                     await device.StartLive();
                     byte[] previous = null;
                     int previousEffect = Int32.MinValue;
+                    var lastSend = Stopwatch.StartNew();
                     while (!stopRequested)
                     {
                         var wake = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1001,9 +1113,11 @@ internal sealed class LivePreviewOutput
                         byte[] frame = preview.MakeFrame();
                         int renderedEffect = preview.Effect;
                         int aiVersion = renderedEffect == KeyboardPreview.AiStatusEffect ? preview.AiStateVersion : -1;
-                        if (previous == null || renderedEffect != previousEffect || aiVersion != AcknowledgedAiVersion || !frame.SequenceEqual(previous))
+                        bool keepAliveDue = keepAliveMs > 0 && lastSend.ElapsedMilliseconds >= keepAliveMs;
+                        if (previous == null || renderedEffect != previousEffect || aiVersion != AcknowledgedAiVersion || keepAliveDue || !frame.SequenceEqual(previous))
                         {
                             await device.WriteLiveFrame(frame);
+                            lastSend.Restart();
                             AcknowledgedAiVersion = aiVersion;
 #if DIAGNOSTICS
                             LastSentEffect = renderedEffect;
@@ -1012,7 +1126,7 @@ internal sealed class LivePreviewOutput
                             previous = frame;
                             previousEffect = renderedEffect;
                         }
-                        await Task.WhenAny(wake.Task, Task.Delay(40));
+                        await Task.WhenAny(wake.Task, Task.Delay(intervalMs));
                     }
                 }
                 catch (Exception error) { failure = ExceptionDispatchInfo.Capture(error); }

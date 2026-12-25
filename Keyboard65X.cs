@@ -14,7 +14,7 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32.SafeHandles;
 
-internal sealed class Keyboard65X : IDisposable
+internal sealed class Keyboard65X : IKeyboardDevice
 {
     internal static readonly string[] Modes = { "波浪", "波光", "光谱", "海浪", "单点", "呼吸", "静态", "扩散", "梅花", "百花", "一字放射", "蛇形跑马灯", "汇聚" };
     private const int ReportSize = 65;
@@ -22,6 +22,8 @@ internal sealed class Keyboard65X : IDisposable
     private readonly FileStream stream;
     private readonly SafeFileHandle handle;
     private readonly byte reportId;
+
+    public KeyboardProfile Profile { get { return KeyboardProfile.Tannsen65X; } }
 
     private Keyboard65X(SafeFileHandle handle, byte reportId)
     {
@@ -32,21 +34,14 @@ internal sealed class Keyboard65X : IDisposable
 
     internal static Keyboard65X Open()
     {
-        var hid = new Guid("4d1e55b2-f16f-11cf-88cb-001111000030");
-        string[] interfaces = null;
-        for (int attempt = 0; attempt < 3; attempt++)
-        {
-            int size;
-            int result = CM_Get_Device_Interface_List_SizeW(out size, ref hid, null, 0);
-            if (result != 0) throw new IOException("无法枚举 HID 设备，错误 " + result);
-            var buffer = new char[size];
-            result = CM_Get_Device_Interface_ListW(ref hid, null, buffer, size, 0);
-            if (result == 0x1A) continue;
-            if (result != 0) throw new IOException("无法获取 HID 设备列表，错误 " + result);
-            interfaces = new string(buffer).Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries);
-            break;
-        }
-        if (interfaces == null) throw new IOException("设备列表正在变化，请重试。");
+        var device = TryOpen();
+        if (device == null) throw new IOException("未找到 TANNSEN 65X 的配置接口。请用 USB 数据线连接并切到有线模式。");
+        return device;
+    }
+
+    internal static Keyboard65X TryOpen()
+    {
+        string[] interfaces = KeyboardFactory.EnumerateHidInterfaces();
 
         string selectedPath = null;
         byte selectedId = 0;
@@ -79,7 +74,7 @@ internal sealed class Keyboard65X : IDisposable
                 finally { HidD_FreePreparsedData(data); }
             }
         }
-        if (selectedPath == null) throw new IOException("未找到 TANNSEN 65X 的配置接口。请用 USB 数据线连接并切到有线模式。");
+        if (selectedPath == null) return null;
         var device = CreateFileW(selectedPath, 0xC0000000, 3, IntPtr.Zero, 3, 0x40000000, IntPtr.Zero);
         if (device.IsInvalid)
         {
@@ -209,8 +204,8 @@ internal sealed class Keyboard65X : IDisposable
 
     internal Task<byte[]> Read() { return Configure(null); }
 
-    internal Task StartLive() { return SetLive(true); }
-    internal Task StopLive() { return SetLive(false); }
+    public Task StartLive() { return SetLive(true); }
+    public Task StopLive() { return SetLive(false); }
 
     private async Task SetLive(bool enabled)
     {
@@ -219,7 +214,7 @@ internal sealed class Keyboard65X : IDisposable
         await Exchange(0xDC, packet).ConfigureAwait(false);
     }
 
-    internal async Task WriteLiveFrame(byte[] colors)
+    public async Task WriteLiveFrame(byte[] colors)
     {
         if (colors.Length != 436) throw new ArgumentException("65X 灯光帧长度错误。");
         await WriteColorTable(0xDD, colors, 6).ConfigureAwait(false);
@@ -233,6 +228,33 @@ internal sealed class Keyboard65X : IDisposable
             Buffer.BlockCopy(rgba, index * 4, rgb, index * 3, 3);
         await WriteColorTable(0x0B, rgb, 10).ConfigureAwait(false);
         return await Set(13, brightness, null, null).ConfigureAwait(false);
+    }
+
+    private static KeyboardState ToState(byte[] raw)
+    {
+        return new KeyboardState
+        {
+            Mode = raw[11],
+            Brightness = raw[12],
+            Speed = (byte)Math.Min(5, Math.Max(1, 6 - raw[13])),
+            Color = Color.FromArgb(raw[17], raw[18], raw[19]),
+            IsBoardStatic = raw[11] == 13,
+            UsesPaletteColor = true,
+            RawState = raw
+        };
+    }
+
+    public async Task<KeyboardState> ReadState() { return ToState(await Read().ConfigureAwait(false)); }
+
+    public async Task<KeyboardState> SetState(int? mode, byte brightness, byte? speed, Color? color)
+    {
+        byte? byteMode = mode.HasValue ? (byte?)mode.Value : null;
+        return ToState(await Set(byteMode, brightness, speed, color).ConfigureAwait(false));
+    }
+
+    public async Task<KeyboardState> ApplyStaticFrameState(byte[] rgba, byte brightness)
+    {
+        return ToState(await ApplyStaticFrame(rgba, brightness).ConfigureAwait(false));
     }
 
     private async Task WriteColorTable(byte command, byte[] colors, int delay)
@@ -412,7 +434,9 @@ internal sealed class LightingWindow : Form
     private readonly Label brightnessValue = new Label();
     private readonly Label status = new Label();
     private readonly Label colorInfo = new Label();
+    private readonly Label deviceSubtitle = new Label();
     private readonly FlowLayoutPanel palette = new FlowLayoutPanel();
+    private KeyboardProfile activeProfile = KeyboardProfile.Tannsen65X;
     private readonly KeyboardPreview preview = new KeyboardPreview { Brightness = 0 };
     private readonly LivePreviewOutput output;
     private readonly Button apply = new Button();
@@ -476,10 +500,11 @@ internal sealed class LightingWindow : Form
     }
     private bool CreativeSelected { get { return KeyboardPreview.IsCreative(SelectedEffect); } }
     private bool SoftwareSelected { get { return CreativeSelected || SelectedCustom != null; } }
-    private CustomEffect SelectedCustom { get { return SelectedEffect > BoardStaticIndex ? library.Effects[SelectedEffect - BoardStaticIndex - 1] : null; } }
-    private readonly string libraryPath;
-    private readonly EffectLibrary library;
-    private readonly string libraryError;
+    private CustomEffect SelectedCustom { get { return SelectedEffect > BoardStaticIndex && SelectedEffect < KeyboardPreview.BoardModeBase ? library.Effects[SelectedEffect - BoardStaticIndex - 1] : null; } }
+    private readonly string customStoragePath;
+    private string libraryPath;
+    private EffectLibrary library;
+    private string libraryError;
     private static readonly string[] ColorNames = { "红", "橙", "黄", "绿", "青", "蓝", "紫", "白" };
     private static readonly Color[] Colors =
     {
@@ -490,8 +515,10 @@ internal sealed class LightingWindow : Form
 
     internal LightingWindow(string storagePath = null)
     {
+        customStoragePath = storagePath;
         libraryPath = storagePath ?? EffectLibrary.DefaultPath;
-        aiProfilePath = Path.ChangeExtension(libraryPath, ".ai.xml");
+        string sharedBase = storagePath ?? EffectLibrary.DefaultPath;
+        aiProfilePath = Path.ChangeExtension(sharedBase, ".ai.xml");
         string aiProfileError = null;
         try { aiProfile = AiLightProfile.Load(aiProfilePath); }
         catch (Exception error) { aiProfile = AiLightProfile.Defaults.Copy(); aiProfileError = error.Message; }
@@ -499,11 +526,11 @@ internal sealed class LightingWindow : Form
         detectCodexTurns = aiProfile.DetectCodexTurns;
         try { library = EffectLibrary.Load(libraryPath); }
         catch (Exception error) { library = new EffectLibrary(); libraryError = error.Message; }
-        musicSettingsPath = Path.ChangeExtension(libraryPath, ".music.xml");
+        musicSettingsPath = Path.ChangeExtension(sharedBase, ".music.xml");
         string musicSettingsError = null;
         try { musicSettings = MusicSwitchSettings.Load(musicSettingsPath); }
         catch (Exception error) { musicSettings = new MusicSwitchSettings(); musicSettingsError = error.Message; }
-        Text = "65X 键盘灯光";
+        Text = "键盘灯光";
         output = new LivePreviewOutput(preview);
         output.Failed += error =>
         {
@@ -542,7 +569,11 @@ internal sealed class LightingWindow : Form
         deviceTitle.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
         deviceTitle.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
         deviceTitle.Controls.Add(new Label { Text = "键盘灯光", Font = new Font(Font.FontFamily, 23, FontStyle.Bold), AutoSize = true, Margin = new Padding(0) }, 0, 0);
-        deviceTitle.Controls.Add(new Label { Text = "TANNSEN 65X  ·  USB 有线", AutoSize = true, ForeColor = LightingTheme.Muted, Margin = new Padding(1, 3, 0, 0) }, 0, 1);
+        deviceSubtitle.Text = "TANNSEN 65X / LEOBOG Hi75C  ·  USB 有线";
+        deviceSubtitle.AutoSize = true;
+        deviceSubtitle.ForeColor = LightingTheme.Muted;
+        deviceSubtitle.Margin = new Padding(1, 3, 0, 0);
+        deviceTitle.Controls.Add(deviceSubtitle, 0, 1);
         heading.Controls.Add(deviceTitle, 0, 0);
         foreach (var shortcut in new[] { musicSettingsButton, aiSettingsButton })
         {
@@ -740,17 +771,52 @@ internal sealed class LightingWindow : Form
         };
     }
 
-    private static EffectCategory CategoryOf(int id)
+    private int BoardModeId(int modeIndex)
     {
-        if (id >= 0 && id < Keyboard65X.Modes.Length || id == BoardStaticIndex) return EffectCategory.Board;
-        if (id > BoardStaticIndex) return EffectCategory.Custom;
+        return activeProfile.Model == KeyboardModel.LeobogHi75C ? KeyboardPreview.BoardModeBase + modeIndex : modeIndex;
+    }
+
+    private bool TryBoardModeIndex(int id, out int modeIndex)
+    {
+        if (activeProfile.Model == KeyboardModel.LeobogHi75C)
+        {
+            modeIndex = id - KeyboardPreview.BoardModeBase;
+            return modeIndex >= 0 && modeIndex < activeProfile.Modes.Length;
+        }
+        modeIndex = id;
+        return modeIndex >= 0 && modeIndex < activeProfile.Modes.Length;
+    }
+
+    private void SwitchKeyboardProfile(KeyboardProfile profile)
+    {
+        if (activeProfile.Model == profile.Model && Text == profile.ShortName + " 键盘灯光") return;
+        activeProfile = profile;
+        Text = profile.ShortName + " 键盘灯光";
+        deviceSubtitle.Text = profile.Subtitle;
+        preview.SetModel(profile.Model);
+        keyInput.SetModel(profile.Model);
+        string nextPath = EffectLibrary.PathFor(profile.Model, customStoragePath);
+        if (!String.Equals(libraryPath, nextPath, StringComparison.OrdinalIgnoreCase))
+        {
+            libraryPath = nextPath;
+            libraryError = null;
+            try { library = EffectLibrary.Load(libraryPath); }
+            catch (Exception error) { library = new EffectLibrary(); libraryError = error.Message; }
+        }
+    }
+
+    private EffectCategory CategoryOf(int id)
+    {
+        int boardIdx;
+        if (TryBoardModeIndex(id, out boardIdx) || id == BoardStaticIndex) return EffectCategory.Board;
+        if (id > BoardStaticIndex && id < KeyboardPreview.BoardModeBase) return EffectCategory.Custom;
         return KeyboardPreview.Category(id);
     }
 
     private IEnumerable<EffectOption> AllEffects()
     {
-        for (int id = 0; id < Keyboard65X.Modes.Length; id++)
-            yield return new EffectOption(id, Keyboard65X.Modes[id]);
+        for (int index = 0; index < activeProfile.Modes.Length; index++)
+            yield return new EffectOption(BoardModeId(index), activeProfile.Modes[index]);
         yield return new EffectOption(BoardStaticIndex, "板载 · 自定义静态");
         for (int index = 0; index < KeyboardPreview.CreativeNames.Length; index++)
             yield return new EffectOption(KeyboardPreview.Heart + index, KeyboardPreview.CreativeNames[index]);
@@ -796,7 +862,7 @@ internal sealed class LightingWindow : Form
 
     private string EffectKey(int id)
     {
-        if (id > BoardStaticIndex) return "custom:" + library.Effects[id - BoardStaticIndex - 1].Id;
+        if (id > BoardStaticIndex && id < KeyboardPreview.BoardModeBase) return "custom:" + library.Effects[id - BoardStaticIndex - 1].Id;
         return id == BoardStaticIndex ? "board-static" : "effect:" + id;
     }
 
@@ -804,8 +870,10 @@ internal sealed class LightingWindow : Form
     {
         if (key == "board-static") return BoardStaticIndex;
         int id;
+        int boardIdx;
         if (key != null && key.StartsWith("effect:", StringComparison.Ordinal) &&
-            Int32.TryParse(key.Substring(7), out id) && id >= 0 && id < BoardStaticIndex) return id;
+            Int32.TryParse(key.Substring(7), out id) &&
+            (KeyboardPreview.IsCreative(id) || TryBoardModeIndex(id, out boardIdx))) return id;
         if (key == null || !key.StartsWith("custom:", StringComparison.Ordinal)) return -1;
         int index = library.Effects.FindIndex(effect => "custom:" + effect.Id == key);
         return index < 0 ? -1 : BoardStaticIndex + 1 + index;
@@ -852,7 +920,7 @@ internal sealed class LightingWindow : Form
         try
         {
             using (var dialog = new AiStatusDialog(manualAi, detectAiTyping, detectCodexTurns, aiProfile,
-                aiPhase == AiPhase.Idle ? AiPhase.Thinking : aiPhase))
+                aiPhase == AiPhase.Idle ? AiPhase.Thinking : aiPhase, activeProfile.Model))
             {
                 dialog.HardwarePreview += async (phase, style) => await ShowAiEditorPreview(phase, style, hadOutput);
                 var result = dialog.ShowDialog(this);
@@ -1151,7 +1219,7 @@ internal sealed class LightingWindow : Form
             StopAudio();
             StopKeyInput();
             await output.Stop();
-            using (var window = new CustomEffectEditor(selected, SaveCustom))
+            using (var window = new CustomEffectEditor(selected, SaveCustom, activeProfile.Model))
             {
                 window.ShowDialog(this);
                 saved = window.Saved;
@@ -1206,9 +1274,10 @@ internal sealed class LightingWindow : Form
         return row;
     }
 
-    private static bool CanColor(int mode)
+    private bool CanColor(int mode)
     {
-        return mode >= 0 && mode < Keyboard65X.Modes.Length && mode != 2 && mode != 9 && mode != 12;
+        int boardIdx;
+        return TryBoardModeIndex(mode, out boardIdx) && activeProfile.CanColorMode(boardIdx);
     }
 
     private void PickColor(Color picked)
@@ -1227,7 +1296,7 @@ internal sealed class LightingWindow : Form
         }
         color = picked;
         colorChanged = true;
-        if (!CanColor(SelectedEffect)) SelectEffect(6);
+        if (!CanColor(SelectedEffect)) SelectEffect(BoardModeId(activeProfile.StaticColorModeIndex));
         PreviewDraft();
     }
 
@@ -1255,16 +1324,17 @@ internal sealed class LightingWindow : Form
         preview.TrailMilliseconds = trailLength.Value;
         preview.Tint = color;
         preview.CreativeAccent = autoMusicActive ? autoMusicAccent : creativeAccent;
-        preview.SetCustom(SelectedCustom, selection == BoardStaticIndex ? library.BoardFrame ?? new EffectFrame() : null);
+        preview.SetCustom(SelectedCustom, selection == BoardStaticIndex ? library.BoardFrame ?? EffectFrame.ForModel(activeProfile.Model) : null);
         preview.Invalidate();
         Color? activeColor = creative ? preview.CreativeAccent : CanColor(selection) ? (Color?)color : null;
         int colorIndex = activeColor.HasValue ? Array.FindIndex(Colors, swatch => swatch.ToArgb() == activeColor.Value.ToArgb()) : -1;
+        string staticModeName = activeProfile.Modes[activeProfile.StaticColorModeIndex];
         colorInfo.Text = creative
             ? (activeColor.HasValue ? "强调色：" + (colorIndex < 0 ? "自定义" : ColorNames[colorIndex] + "色") : "默认配色 · 可选择强调色")
             : selection < 0 ? ""
             : SelectedCustom != null || selection == BoardStaticIndex ? "逐键配色，请在编辑器里修改。"
             : activeColor.HasValue ? "当前配色：" + (colorIndex < 0 ? "自定义" : ColorNames[colorIndex] + "色")
-            : "当前灯效使用内置配色。选色会将草稿切换到「静态」。";
+            : "当前灯效使用内置配色。选色会将草稿切换到「" + staticModeName + "」。";
         for (int index = 0; index < Colors.Length && index < palette.Controls.Count; index++)
         {
             var swatch = (Button)palette.Controls[index];
@@ -1276,7 +1346,7 @@ internal sealed class LightingWindow : Form
                 CreativeSelected
                 ? "正在播放 " + KeyboardPreview.CreativeNames[selection - KeyboardPreview.Heart]
                     + (KeyboardPreview.UsesAudio(selection) ? " · 随系统音量变化"
-                        : KeyboardPreview.IsInteractive(selection) ? " · 按 65X 上的键触发" : "")
+                        : KeyboardPreview.IsInteractive(selection) ? " · 按 " + activeProfile.ShortName + " 上的键触发" : "")
                 : SelectedCustom != null ? "正在播放 " + SelectedCustom.Name : "正在实体键盘实时预览。点击「应用到键盘」才会保存。";
             output.Start();
             output.Wake();
@@ -1303,7 +1373,11 @@ internal sealed class LightingWindow : Form
         apply.Enabled = editable && mode >= 0 && !autoMusicActive;
         speedRow.Visible = !music;
         sensitivityRow.Visible = music;
-        speed.Enabled = editable && mode >= 0 && mode != 4 && mode != 6 && mode != 8 && mode != BoardStaticIndex &&
+        int boardIdx;
+        bool boardStaticSpeed = TryBoardModeIndex(mode, out boardIdx) && (activeProfile.Model == KeyboardModel.LeobogHi75C
+            ? boardIdx == 0
+            : (boardIdx == 4 || boardIdx == 6 || boardIdx == 8));
+        speed.Enabled = editable && mode >= 0 && !boardStaticSpeed && mode != BoardStaticIndex &&
             SelectedCustom == null && !music;
         audioSensitivity.Enabled = editable && music;
         trailRowStyle.Height = interactive ? 45 : 0;
@@ -1327,7 +1401,7 @@ internal sealed class LightingWindow : Form
             return;
         }
         try { keyInput.Start(Handle); }
-        catch (Win32Exception error) { status.Text = "无法接收 65X 按键：" + error.Message; }
+        catch (Win32Exception error) { status.Text = "无法接收 " + activeProfile.ShortName + " 按键：" + error.Message; }
     }
 
     private void StopKeyInput()
@@ -1418,7 +1492,10 @@ internal sealed class LightingWindow : Form
         int selection = SelectedEffect;
         bool hasFrame = write && (SoftwareSelected || selection == BoardStaticIndex && library.BoardFrame != null);
         byte[] still = hasFrame ? preview.MakeFrame(true) : null;
-        byte? mode = selection == BoardStaticIndex ? (byte?)13 : selection >= 0 && selection < Keyboard65X.Modes.Length && selection != currentMode ? (byte?)selection : null;
+        int boardIdx;
+        int? mode = selection == BoardStaticIndex
+            ? (int?)activeProfile.BoardStaticModeId
+            : (TryBoardModeIndex(selection, out boardIdx) && boardIdx != currentMode ? (int?)boardIdx : null);
         byte level = (byte)brightness.Value;
         byte? rate = speedChanged && speed.Enabled ? (byte?)speed.Value : null;
         Color? rgb = colorChanged && CanColor(selection) ? (Color?)color : null;
@@ -1430,11 +1507,20 @@ internal sealed class LightingWindow : Form
             StopAudio();
             StopKeyInput();
             await output.Stop();
-            byte[] state = await Task.Run(async () =>
+            KeyboardProfile detectedProfile = null;
+            KeyboardState state = await Task.Run(async () =>
             {
-                using (var device = Keyboard65X.Open())
-                    return hasFrame ? await device.ApplyStaticFrame(still, level) : write ? await device.Set(mode, level, rate, rgb) : await device.Read();
+                using (var device = KeyboardFactory.Open(ready ? (KeyboardModel?)activeProfile.Model : null))
+                {
+                    detectedProfile = device.Profile;
+                    return hasFrame
+                        ? await device.ApplyStaticFrameState(still, level)
+                        : write
+                            ? await device.SetState(mode, level, rate, rgb)
+                            : await device.ReadState();
+                }
             });
+            SwitchKeyboardProfile(detectedProfile);
             string cacheError = null;
             if (hasFrame)
             {
@@ -1445,20 +1531,25 @@ internal sealed class LightingWindow : Form
                     catch (Exception error) { cacheError = error.Message; }
                 }
             }
-            currentMode = state[11];
-            SelectEffect(currentMode == 13 ? BoardStaticIndex : currentMode < Keyboard65X.Modes.Length ? currentMode : -1);
-            brightness.Value = state[12];
+            currentMode = state.IsBoardStatic ? activeProfile.BoardStaticModeId : state.Mode;
+            int uiSelection = state.IsBoardStatic
+                ? BoardStaticIndex
+                : (state.Mode >= 0 && state.Mode < activeProfile.Modes.Length ? BoardModeId(state.Mode) : -1);
+            PopulateModes((EffectCategory)categories.SelectedIndex, uiSelection, false);
+            if (SelectedEffect != uiSelection && uiSelection >= 0) SelectEffect(uiSelection);
+            brightness.Value = state.Brightness;
             brightnessValue.Text = Math.Round(brightness.Value * 100.0 / 255) + "%";
-            speed.Value = Math.Min(5, Math.Max(1, 6 - state[13]));
-            color = Color.FromArgb(state[17], state[18], state[19]);
+            speed.Value = Math.Min(5, Math.Max(1, (int)state.Speed));
+            color = state.Color;
             PreviewDraft();
             colorChanged = speedChanged = false;
             ready = true;
             status.Text = cacheError != null ? "已应用到键盘，电脑上的配色副本保存失败。"
                 : hasFrame ? "当前画面已写入键盘，退出软件后将继续显示这一张配色。"
-                : write ? "键盘已确认灯光设置。"
-                : currentMode == 13 && library.BoardFrame == null ? "已读取板载自定义模式，当前配色无法从键盘读回。"
-                : SelectedEffect < 0 ? "已连接。当前灯效未收录，可保留或选择新灯效。" : "已连接并读取当前灯光设置。";
+                : write ? activeProfile.ShortName + " 已确认灯光设置。"
+                : state.IsBoardStatic && library.BoardFrame == null ? "已连接 " + activeProfile.Name + "（板载自定义模式）。"
+                : SelectedEffect < 0 ? "已连接 " + activeProfile.Name + "。当前灯效未收录，可保留或选择新灯效。"
+                : "已连接 " + activeProfile.Name + " 并读取当前灯光设置。";
         }
         catch (Exception ex)
         {
@@ -1590,7 +1681,7 @@ internal sealed class LightingWindow : Form
                             window.PopulateModes(category, -1, false);
                             foreach (EffectOption choice in window.modes.Items)
                             {
-                                if (CategoryOf(choice.Id) != category || !listed.Add(choice.Id))
+                                if (window.CategoryOf(choice.Id) != category || !listed.Add(choice.Id))
                                     throw new InvalidOperationException("An effect appears in the wrong category or more than once.");
                             }
                         }
@@ -1713,18 +1804,102 @@ internal sealed class LightingWindow : Form
             Console.WriteLine("Draft preview, undo and closing without apply verified.");
             return 0;
         }
+        if (args.Length == 1 && args[0] == "--hi75-unit-test")
+        {
+            try
+            {
+            var preview = new KeyboardPreview(KeyboardModel.LeobogHi75C);
+            preview.VerifyNewAnimations();
+            foreach (int id in Enumerable.Range(KeyboardPreview.Heart, KeyboardPreview.CreativeNames.Length))
+            {
+                preview.Effect = id;
+                preview.AudioLevel = KeyboardPreview.UsesAudio(id) ? 0.7f : 0f;
+                preview.AudioBeat = KeyboardPreview.UsesAudio(id) ? 0.5f : 0f;
+                if (KeyboardPreview.IsInteractive(id)) preview.PressKey(14);
+                var f = preview.MakeFrame(true);
+                if (f.Length != 504) throw new InvalidOperationException("Hi75C frame size mismatch: " + f.Length);
+            }
+            foreach (int boardMode in Enumerable.Range(0, KeyboardHi75C.Modes.Length))
+            {
+                preview.Effect = KeyboardPreview.BoardModeBase + boardMode;
+                preview.Tint = Color.DeepSkyBlue;
+                var f = preview.MakeFrame(true);
+                if (f.Length != 504) throw new InvalidOperationException("Hi75C board mode frame size mismatch");
+            }
+            var homeKeys = preview.AiZoneLedIndices(new AiStateStyle { Zone = (int)AiLightZone.HomeRow });
+            var spaceKeys = preview.AiZoneLedIndices(new AiStateStyle { Zone = (int)AiLightZone.Space });
+            var arrowKeys = preview.AiZoneLedIndices(new AiStateStyle { Zone = (int)AiLightZone.EnterAndArrows });
+            if (homeKeys.Length != 14 || !homeKeys.Contains(9) || !homeKeys.Contains(81) || !spaceKeys.SequenceEqual(new[] { 35 }) || arrowKeys.Length != 5)
+                throw new InvalidOperationException(String.Format("Hi75C AI zones wrong: home={0} space={1} arrows={2}", homeKeys.Length, spaceKeys.Length, arrowKeys.Length));
+            var input = new KeyboardInput();
+            input.SetModel(KeyboardModel.LeobogHi75C);
+            if (input.ApplyScan(0x11, 0) != 14 || input.ApplyScan(0x1E, 0) != 9 || input.ApplyScan(0x39, 0) != 35 ||
+                input.ApplyScan(0x48, 2) != 82 || input.ApplyScan(0x53, 2) != 85 || input.ApplyScan(0x4F, 2) != 86 ||
+                input.ApplyScan(0x49, 2) != 87 || input.ApplyScan(0x51, 2) != 88)
+                throw new InvalidOperationException("Hi75C scancode mapping failed.");
+            var p65 = new KeyboardPreview(KeyboardModel.Tannsen65X);
+            p65.VerifyNewAnimations();
+            if (p65.MakeFrame(true).Length != 436) throw new InvalidOperationException("65X frame size regression");
+            Console.WriteLine("All 140 creative effects, 17 Hi75C onboard previews, AI zones, scancodes, and 65X parity passed!");
+            return 0;
+            }
+            catch (Exception ex) { Console.Error.WriteLine(ex.GetType().Name + ": " + ex.Message + "\n" + ex.StackTrace); return 1; }
+        }
         if (args.Length == 1 && (args[0] == "--read" || args[0] == "--verify" || args[0] == "--live-test"))
         {
             try
             {
-                using (var device = Keyboard65X.Open())
+                using (var device = KeyboardFactory.Open())
                 {
-                    byte[] state = device.Read().GetAwaiter().GetResult();
+                    var state = device.ReadState().GetAwaiter().GetResult();
+                    Console.WriteLine("Device={0} Mode={1} IsBoardStatic={2} Brightness={3} Speed={4} RGB={5:X2}{6:X2}{7:X2}",
+                        device.Profile.Name, state.Mode, state.IsBoardStatic, state.Brightness, state.Speed,
+                        state.Color.R, state.Color.G, state.Color.B);
                     if (args[0] == "--verify")
-                        device.VerifyLighting().GetAwaiter().GetResult();
+                    {
+                        var k65 = device as Keyboard65X;
+                        if (k65 != null) k65.VerifyLighting().GetAwaiter().GetResult();
+                        else
+                        {
+                            var savedMode = state.IsBoardStatic ? device.Profile.BoardStaticModeId : state.Mode;
+                            try
+                            {
+                                var changed = device.SetState(0, 255, null, Color.FromArgb(25, 121, 190)).GetAwaiter().GetResult();
+                                Console.WriteLine("Verified static mode {0}, brightness {1}, RGB {2:X2}{3:X2}{4:X2}",
+                                    changed.Mode, changed.Brightness, changed.Color.R, changed.Color.G, changed.Color.B);
+                            }
+                            finally
+                            {
+                                device.SetState(savedMode, state.Brightness, state.Speed, state.UsesPaletteColor ? (Color?)state.Color : null).GetAwaiter().GetResult();
+                            }
+                            var restored = device.ReadState().GetAwaiter().GetResult();
+                            Console.WriteLine("Restored Mode={0} Brightness={1} Speed={2}", restored.Mode, restored.Brightness, restored.Speed);
+                        }
+                    }
                     if (args[0] == "--live-test")
-                        device.VerifyLive();
-                    Console.WriteLine("Mode={0} Brightness={1} Speed={2} RGB={3:X2}{4:X2}{5:X2}", state[11], state[12], state[13], state[17], state[18], state[19]);
+                    {
+                        var k65 = device as Keyboard65X;
+                        if (k65 != null) k65.VerifyLive();
+                        else
+                        {
+                            var beforeRaw = (byte[])state.RawState.Clone();
+                            var preview = new KeyboardPreview(device.Profile.Model) { Effect = KeyboardPreview.Aurora, Brightness = 180 };
+                            var frame = preview.MakeFrame();
+                            var watch = Stopwatch.StartNew();
+                            try
+                            {
+                                device.StartLive().GetAwaiter().GetResult();
+                                device.WriteLiveFrame(frame).GetAwaiter().GetResult();
+                                Console.WriteLine("{0} RAM frame ({1} bytes) acknowledged after {2}ms",
+                                    device.Profile.ShortName, frame.Length, watch.ElapsedMilliseconds);
+                            }
+                            finally { device.StopLive().GetAwaiter().GetResult(); }
+                            var after = device.ReadState().GetAwaiter().GetResult();
+                            if (!beforeRaw.Skip(8).Take(128).SequenceEqual(after.RawState.Skip(8).Take(128)))
+                                throw new IOException("Restoring the saved Hi75C configuration after live mode failed.");
+                            Console.WriteLine("Saved Hi75C configuration unchanged after leaving live mode.");
+                        }
+                    }
                 }
                 return 0;
             }
@@ -1737,7 +1912,7 @@ internal sealed class LightingWindow : Form
         using (var singleton = new Mutex(true, @"Local\Tannsen65XLightingPanel", out first))
         {
             if (first) Application.Run(new LightingWindow());
-            else MessageBox.Show("键盘灯光面板已经打开。", "65X 键盘灯光");
+            else MessageBox.Show("键盘灯光面板已经打开。", "键盘灯光");
         }
         return 0;
     }

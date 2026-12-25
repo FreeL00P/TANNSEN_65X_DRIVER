@@ -21,10 +21,17 @@ public sealed class EffectFrame
     internal void Paint(int led, Color color)
     {
         int offset = led * 4;
+        if (offset < 0) return;
+        if (Colors.Length < offset + 4) Array.Resize(ref Colors, Math.Max(offset + 4, KeyboardHi75C.LedCount * 4));
         Colors[offset] = color.R;
         Colors[offset + 1] = color.G;
         Colors[offset + 2] = color.B;
         Colors[offset + 3] = 255;
+    }
+
+    internal static EffectFrame ForModel(KeyboardModel model)
+    {
+        return new EffectFrame { Colors = new byte[KeyboardProfile.For(model).FrameBytes] };
     }
 }
 
@@ -57,7 +64,14 @@ public sealed class EffectLibrary
     public EffectFrame BoardFrame;
 
     internal static readonly string DefaultPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Tannsen65XLighting", "effects.xml");
+    internal static string PathFor(KeyboardModel model, string customPath = null)
+    {
+        if (customPath != null) return customPath;
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Tannsen65XLighting", KeyboardProfile.For(model).LibraryFileName);
+    }
     private static readonly XmlSerializer Serializer = new XmlSerializer(typeof(EffectLibrary));
+
+    private static bool IsValidFrameLength(int length) { return length == 436 || length == 504; }
 
     internal static EffectLibrary Load(string path)
     {
@@ -70,10 +84,10 @@ public sealed class EffectLibrary
                 library.Effects.Any(effect => effect == null || String.IsNullOrWhiteSpace(effect.Id) ||
                     String.IsNullOrWhiteSpace(effect.Name) || effect.Name.Length > 48 ||
                     effect.Frames == null || effect.Frames.Count < 1 || effect.Frames.Count > 64 ||
-                    effect.Frames.Any(frame => frame == null || frame.Colors == null || frame.Colors.Length != 436 ||
+                    effect.Frames.Any(frame => frame == null || frame.Colors == null || !IsValidFrameLength(frame.Colors.Length) ||
                         frame.DurationMs < 250 || frame.DurationMs > 10000)) ||
                 library.Effects.Select(effect => effect.Id).Distinct().Count() != library.Effects.Count ||
-                (library.BoardFrame != null && (library.BoardFrame.Colors == null || library.BoardFrame.Colors.Length != 436)))
+                (library.BoardFrame != null && (library.BoardFrame.Colors == null || !IsValidFrameLength(library.BoardFrame.Colors.Length))))
                 throw new InvalidDataException("自定义灯效文件格式异常。");
             return library;
         }
@@ -106,6 +120,7 @@ internal sealed class CustomEffectEditor : Form
     private readonly ListBox timeline = new ListBox { Dock = DockStyle.Fill, IntegralHeight = false, AccessibleName = "动画帧" };
     private readonly NumericUpDown duration = new NumericUpDown { Minimum = 250, Maximum = 10000, Increment = 50, Width = 85, AccessibleName = "帧时长（毫秒）" };
     private readonly KeyboardPreview surface = new KeyboardPreview { Dock = DockStyle.Fill, Brightness = 255 };
+    private readonly KeyboardModel model;
     private readonly Label status = new Label { Dock = DockStyle.Fill };
     private readonly Button play = new Button { Text = "播放动画", AutoSize = true };
     private readonly Button brush = new Button { AutoSize = true };
@@ -116,11 +131,13 @@ internal sealed class CustomEffectEditor : Form
     private bool loading, playing, closing;
     internal CustomEffect Saved { get; private set; }
 
-    internal CustomEffectEditor(CustomEffect source, Func<CustomEffect, bool> save)
+    internal CustomEffectEditor(CustomEffect source, Func<CustomEffect, bool> save, KeyboardModel model = KeyboardModel.Tannsen65X)
     {
         this.save = save;
+        this.model = model;
+        surface.SetModel(model);
         draft = source == null ? new CustomEffect() : source.Copy(false);
-        if (source == null) draft.Frames.Add(new EffectFrame());
+        if (source == null) draft.Frames.Add(EffectFrame.ForModel(model));
         name.Text = source == null ? "我的灯效" : draft.Name;
         output = new LivePreviewOutput(surface);
         output.Failed += error => status.Text = "键盘连接失败：" + error.Message;
@@ -252,7 +269,7 @@ internal sealed class CustomEffectEditor : Form
         if (draft.Frames.Count >= 64) { status.Text = "每个灯效最多 64 帧。"; return; }
         if (playing) TogglePlay();
         int index = timeline.SelectedIndex;
-        draft.Frames.Insert(index + 1, duplicate ? draft.Frames[index].Copy() : new EffectFrame());
+        draft.Frames.Insert(index + 1, duplicate ? draft.Frames[index].Copy() : EffectFrame.ForModel(model));
         RefreshTimeline(index + 1);
     }
 

@@ -103,7 +103,7 @@ public sealed class AiLightProfile
                     !Enum.IsDefined(typeof(AiLightZone), style.Zone)) continue;
                 style.Speed = Math.Max(1, Math.Min(10, style.Speed));
                 style.Brightness = Math.Max(0, Math.Min(100, style.Brightness));
-                style.Keys = (style.Keys ?? new int[0]).Where(led => led >= 0 && led < 109).Distinct().ToArray();
+                style.Keys = (style.Keys ?? new int[0]).Where(led => led >= 0 && led < KeyboardHi75C.LedCount).Distinct().ToArray();
                 profiles.States[i] = style;
             }
             return profiles;

@@ -12,9 +12,10 @@ internal sealed class KeyboardInput
     private static readonly uint HeaderSize = (uint)Marshal.SizeOf(typeof(InputHeader));
     private readonly Dictionary<IntPtr, bool> sources = new Dictionary<IntPtr, bool>();
     private readonly HashSet<int> held = new HashSet<int>();
+    private KeyboardModel model = KeyboardModel.Tannsen65X;
     private bool active;
 
-    private static readonly Dictionary<int, int> Leds = new Dictionary<int, int>
+    private static readonly Dictionary<int, int> Leds65X = new Dictionary<int, int>
     {
         {0x01, 0}, {0x02, 17}, {0x03, 18}, {0x04, 19}, {0x05, 20}, {0x06, 21}, {0x07, 22},
         {0x08, 23}, {0x09, 24}, {0x0A, 25}, {0x0B, 26}, {0x0C, 27}, {0x0D, 28}, {0x0E, 29},
@@ -27,6 +28,30 @@ internal sealed class KeyboardInput
         {0x1D, 95}, {0xE05B, 96}, {0x38, 97}, {0x39, 98}, {0xE038, 99}, {0xE01D, 103},
         {0xE04B, 104}, {0xE050, 105}, {0xE04D, 106}
     };
+
+    private static readonly Dictionary<int, int> LedsHi75C = new Dictionary<int, int>
+    {
+        {0x01, 0}, {0x3B, 12}, {0x3C, 18}, {0x3D, 24}, {0x3E, 30}, {0x3F, 36}, {0x40, 42},
+        {0x41, 48}, {0x42, 54}, {0x43, 60}, {0x44, 66}, {0x57, 72}, {0x58, 78},
+        {0x29, 1}, {0x02, 7}, {0x03, 13}, {0x04, 19}, {0x05, 25}, {0x06, 31}, {0x07, 37},
+        {0x08, 43}, {0x09, 49}, {0x0A, 55}, {0x0B, 61}, {0x0C, 67}, {0x0D, 73}, {0x0E, 79}, {0xE053, 85},
+        {0x0F, 2}, {0x10, 8}, {0x11, 14}, {0x12, 20}, {0x13, 26}, {0x14, 32}, {0x15, 38},
+        {0x16, 44}, {0x17, 50}, {0x18, 56}, {0x19, 62}, {0x1A, 68}, {0x1B, 74}, {0x2B, 80}, {0xE04F, 86},
+        {0x3A, 3}, {0x1E, 9}, {0x1F, 15}, {0x20, 21}, {0x21, 27}, {0x22, 33}, {0x23, 39},
+        {0x24, 45}, {0x25, 51}, {0x26, 57}, {0x27, 63}, {0x28, 69}, {0x1C, 81}, {0xE049, 87},
+        {0x2A, 4}, {0x2C, 10}, {0x2D, 16}, {0x2E, 22}, {0x2F, 28}, {0x30, 34}, {0x31, 40},
+        {0x32, 46}, {0x33, 52}, {0x34, 58}, {0x35, 64}, {0x36, 70}, {0xE048, 82}, {0xE051, 88},
+        {0x1D, 5}, {0xE05B, 11}, {0x38, 17}, {0x39, 35}, {0xE038, 53}, {0xE01D, 65},
+        {0xE04B, 77}, {0xE050, 83}, {0xE04D, 89}
+    };
+
+    internal void SetModel(KeyboardModel value)
+    {
+        if (model == value) return;
+        model = value;
+        held.Clear();
+        sources.Clear();
+    }
 
     internal bool Active { get { return active; } }
 
@@ -77,8 +102,9 @@ internal sealed class KeyboardInput
     internal int ApplyScan(ushort makeCode, ushort flags)
     {
         if (makeCode == 0 || makeCode > 0x7F || (flags & ExtendedE1) != 0) return -1;
+        var map = model == KeyboardModel.LeobogHi75C ? LedsHi75C : Leds65X;
         int led;
-        if (!Leds.TryGetValue(makeCode | ((flags & Extended) != 0 ? 0xE000 : 0), out led)) return -1;
+        if (!map.TryGetValue(makeCode | ((flags & Extended) != 0 ? 0xE000 : 0), out led)) return -1;
         if ((flags & KeyUp) != 0) { held.Remove(led); return -1; }
         return held.Add(led) ? led : -1;
     }
@@ -100,7 +126,7 @@ internal sealed class KeyboardInput
             Console.WriteLine("Raw Input: {0}", secondHash > 0 ? path.Substring(0, secondHash) : "unexpected path");
         }
 #endif
-        result = Keyboard65X.MatchesRawInputDevice(name.ToString());
+        result = KeyboardFactory.MatchesRawInputDevice(model, name.ToString());
         sources[device] = result;
         return result;
     }

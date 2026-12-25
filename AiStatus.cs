@@ -533,8 +533,9 @@ internal sealed partial class AiStatusDialog : Form
     internal bool DetectTyping { get { return typing.Checked; } }
     internal bool DetectCodexTurns { get { return codexTurns.Checked; } }
 
-    internal AiStatusDialog(bool active, bool detectTyping, bool detectCodexTurns, AiLightProfile profile, AiPhase currentPhase)
+    internal AiStatusDialog(bool active, bool detectTyping, bool detectCodexTurns, AiLightProfile profile, AiPhase currentPhase, KeyboardModel model = KeyboardModel.Tannsen65X)
     {
+        effectPreview.SetModel(model);
         Text = "AI 状态灯";
         StartPosition = FormStartPosition.CenterParent;
         Font = new Font("Microsoft YaHei UI", 10);
